@@ -65,7 +65,7 @@ public class MainActivity extends Activity {
         threads=field("Wątki CPU","6",true); context=field("Kontekst (tokeny)","4096",true); layers=field("Warstwy GPU (tylko Vulkan)","99",true); tokens=field("Maks. tokenów odpowiedzi","768",true); timeout=field("Limit czasu (sekundy)","600",true);
         mmprojCpu=check("Projektor mmproj na CPU (zalecane na Adreno)",true);
         flashOff=check("Wyłącz flash attention (zalecane na Adreno)",true);
-        mmvqOff=check("Wyłącz MMVQ w Vulkanie (Q4_K na Adreno)",true);
+        mmvqOff=check("Wymuś MMVQ w Vulkanie (Q4_K na Adreno)",true);
         imageTokens=field("Tokeny obrazu (min i max)","1024",true);
         reference=field("Kalorie referencyjne (opcjonalnie, kcal)","",true);
         prompt=field("Polecenie modelu (identyczne dla porównań)",DEFAULT_PROMPT,false);
@@ -198,7 +198,7 @@ public class MainActivity extends Activity {
         String temp0=batteryTemp(),mem0=memory();int therm0=thermal(),exit=-999;
         String state="ERROR";Thread reader=null;
         try{
-            ProcessBuilder pb=new ProcessBuilder(cmd);pb.directory(getFilesDir());pb.redirectErrorStream(true);pb.environment().put("LD_LIBRARY_PATH",getApplicationInfo().nativeLibraryDir);if(b.equals("vulkan")&&mv)pb.environment().put("GGML_VK_DISABLE_MMVQ","1");
+            ProcessBuilder pb=new ProcessBuilder(cmd);pb.directory(getFilesDir());pb.redirectErrorStream(true);pb.environment().put("LD_LIBRARY_PATH",getApplicationInfo().nativeLibraryDir);if(b.equals("vulkan")&&mv)pb.environment().put("GGML_VK_FORCE_MMVQ","1");
             Process child=pb.start();process=child;child.getOutputStream().close();
             reader=new Thread(()->{
                 try(BufferedReader in=new BufferedReader(new InputStreamReader(child.getInputStream(),StandardCharsets.UTF_8))){
@@ -232,7 +232,7 @@ public class MainActivity extends Activity {
             "\n"+Build.MANUFACTURER+" "+Build.MODEL+" / Android "+Build.VERSION.RELEASE+" / "+Build.HARDWARE+
             "\nllama.cpp 571cefad8a0a65ffe1301f55d919b841d0da36bb"+
             "\nModel: "+modelName+" ("+model.length()+" bytes)\nProjector: "+projName+" ("+projector.length()+" bytes)\nImage: "+imageName+" ("+image.length()+" bytes)"+
-            "\nBackend: "+b+" | threads "+t+" | context "+c+" | GPU layers "+(b.equals("cpu")?0:g)+" | max tokens "+n+" | temp 0 | seed 42 | mmproj CPU "+mc+" | flash-attn "+(fo?"off":"auto")+" | MMVQ off "+mv+" | image tokens "+it+
+            "\nBackend: "+b+" | threads "+t+" | context "+c+" | GPU layers "+(b.equals("cpu")?0:g)+" | max tokens "+n+" | temp 0 | seed 42 | mmproj CPU "+mc+" | flash-attn "+(fo?"off":"auto")+" | MMVQ force "+mv+" | image tokens "+it+
             "\nReference kcal: "+(ref.isEmpty()?"n/a":ref)+"\nStatus: "+state+"\nElapsed including load: "+String.format(Locale.US,"%.2f s",elapsed/1000.0)+
             "\nPeak child RSS sampled: "+(peak<0?"n/a":peak/1024+" MiB")+"\nAvailable / total RAM before: "+mem0+"; after: "+memory()+
             "\nBattery temperature: "+temp0+" -> "+batteryTemp()+" | thermal status "+therm0+" -> "+thermal()+
