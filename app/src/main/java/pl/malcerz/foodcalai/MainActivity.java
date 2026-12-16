@@ -170,7 +170,7 @@ public class MainActivity extends Activity {
         if(b.equals("cpu")||g==0)cmd.add("--no-mmproj-offload");
         // Android java.lang.Process does not expose pid(). The shell prints its PID,
         // then exec replaces that same process with the native binary. Arguments remain separate.
-        cmd.addAll(0,Arrays.asList("/system/bin/sh","-c","printf 'FOODCAL_PID=%s\\n' \"$\"; exec \"$@\"","foodcal"));
+        cmd.addAll(0,Arrays.asList("/system/bin/sh","-c","printf 'FOODCAL_PID=%s\\n' \"$$\"; exec \"$@\"","foodcal"));
         AtomicLong childPid=new AtomicLong(-1);
         StringBuilder log=new StringBuilder(); Object lock=new Object();
         long q0=charge(),start=SystemClock.elapsedRealtime(),peak=-1,samples=0;double sumCurrent=0;
