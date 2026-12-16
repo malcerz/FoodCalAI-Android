@@ -11,6 +11,33 @@ if [[ ! -d native-build/llama/.git ]]; then
 fi
 git -C native-build/llama fetch --depth 1 origin "$PIN"
 git -C native-build/llama checkout --detach FETCH_HEAD
+# Local ggml-vulkan patch: some Adreno drivers fail to compile certain
+# compute pipelines (observed: mul_mat_vec_q4_k_f32_f32, ErrorUnknown) and
+# upstream rethrows, aborting the process. Mark such pipelines failed and
+# skip them instead; the app forces MMVQ so quantized decode uses the
+# q8_1 kernel family rather than the broken dequant mul_mat_vec path.
+python3 - <<'PYEOF'
+import pathlib
+types = pathlib.Path("native-build/llama/ggml/src/ggml-vulkan/ggml-vulkan-types.h")
+s = types.read_text()
+old = "    std::atomic<bool> compiled {};"
+assert s.count(old) == 1, "types.h anchor"
+types.write_text(s.replace(old, old + "\n    // set when pipeline creation failed on this driver; pipeline is unusable\n    bool failed {};"))
+cpp = pathlib.Path("native-build/llama/ggml/src/ggml-vulkan/ggml-vulkan.cpp")
+s = cpp.read_text()
+for what in ("shader module creation failed", "pipeline layout creation failed", "compute pipeline creation failed"):
+    old = 'std::cerr << "ggml_vulkan: ' + what + ' for " << pipeline->name << ": " << e.what() << std::endl;\n        throw;'
+    assert s.count(old) == 1, what
+    s = s.replace(old, old.replace("throw;", "pipeline->failed = true;"))
+old = "    if (device->pipeline_executable_properties_support) {\n        vk::PipelineExecutableInfoKHR executableInfo;"
+assert s.count(old) == 1, "executable properties anchor"
+s = s.replace(old, "    if (!pipeline->failed && device->pipeline_executable_properties_support) {\n        vk::PipelineExecutableInfoKHR executableInfo;")
+old = "    if (vk_instance.debug_utils_support) {\n        vk::DebugUtilsObjectNameInfoEXT duoni;"
+assert s.count(old) == 1, "debug utils anchor"
+s = s.replace(old, "    if (!pipeline->failed && vk_instance.debug_utils_support) {\n        vk::DebugUtilsObjectNameInfoEXT duoni;")
+cpp.write_text(s)
+print("ggml-vulkan pipeline-failure patch applied")
+PYEOF
 cp native-build/llama/LICENSE app/src/main/assets/llama-LICENSE.txt
 # Header-only dependencies are separate from the Android Vulkan loader.
 # Use isolated include directories, never host /usr/include for ARM64.
