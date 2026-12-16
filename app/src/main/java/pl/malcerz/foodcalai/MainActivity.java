@@ -28,6 +28,7 @@ public class MainActivity extends Activity {
     private Button modelButton, projButton, photoButton, cameraButton, run, stop, share, clear;
     private EditText threads, context, layers, tokens, timeout, prompt, reference;
     private Spinner backend;
+    private CheckBox mmprojCpu, flashOff;
     private File model, projector, image;
     private String modelName="", projName="", imageName="";
     private String lastReport="";
@@ -42,6 +43,7 @@ public class MainActivity extends Activity {
         else { e.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE); e.setMinLines(3); }
         e.setText(value); root.addView(e); return e;
     }
+    private CheckBox check(String label,boolean value) { CheckBox c=new CheckBox(this); c.setText(label); c.setChecked(value); root.addView(c); return c; }
     private File executable(String b) {return new File(getApplicationInfo().nativeLibraryDir,"libfoodcal_"+b+".so");}
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
@@ -61,6 +63,8 @@ public class MainActivity extends Activity {
         text("Backend"); backend=new Spinner(this); ArrayList<String> backends=new ArrayList<>(); backends.add("cpu"); if(executable("vulkan").isFile()&&Build.VERSION.SDK_INT>=28) backends.add("vulkan"); backend.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,backends)); root.addView(backend);
         if(backends.size()==1) text(Build.VERSION.SDK_INT<28?"Vulkan wymaga Androida 9 (API 28) lub nowszego. CPU: wersja bazowa.":"Vulkan niedostępny w tym APK. CPU: wersja bazowa.");
         threads=field("Wątki CPU","6",true); context=field("Kontekst (tokeny)","4096",true); layers=field("Warstwy GPU (tylko Vulkan)","99",true); tokens=field("Maks. tokenów odpowiedzi","768",true); timeout=field("Limit czasu (sekundy)","600",true);
+        mmprojCpu=check("Projektor mmproj na CPU (zalecane na Adreno)",true);
+        flashOff=check("Wyłącz flash attention (zalecane na Adreno)",true);
         reference=field("Kalorie referencyjne (opcjonalnie, kcal)","",true);
         prompt=field("Polecenie modelu (identyczne dla porównań)",DEFAULT_PROMPT,false);
         run=button("Uruchom benchmark",this::startRun); stop=button("Przerwij",()->{cancel.set(true); Process p=process;if(p!=null)p.destroy();}); stop.setEnabled(false);
@@ -99,7 +103,7 @@ public class MainActivity extends Activity {
     }
     private String name(Uri u) {try(Cursor c=getContentResolver().query(u,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst())return c.getString(0);}catch(Exception ignored){}return u.getLastPathSegment();}
     private void setBusy(boolean b) {
-        busy=b;modelButton.setEnabled(!b);projButton.setEnabled(!b);photoButton.setEnabled(!b);cameraButton.setEnabled(!b);run.setEnabled(!b);clear.setEnabled(!b);backend.setEnabled(!b);stop.setEnabled(b);share.setEnabled(!b&&!lastReport.isEmpty());
+        busy=b;modelButton.setEnabled(!b);projButton.setEnabled(!b);photoButton.setEnabled(!b);cameraButton.setEnabled(!b);run.setEnabled(!b);clear.setEnabled(!b);backend.setEnabled(!b);mmprojCpu.setEnabled(!b);flashOff.setEnabled(!b);stop.setEnabled(b);share.setEnabled(!b&&!lastReport.isEmpty());
         if(b)getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
     private void importFile(int kind,Uri uri) {
@@ -161,13 +165,28 @@ public class MainActivity extends Activity {
             final String b=backend.getSelectedItem().toString(),p=prompt.getText().toString(),ref=reference.getText().toString();
             if(p.trim().isEmpty())throw new IllegalArgumentException("Puste polecenie");
             if(!executable(b).isFile())throw new IOException("Brak silnika "+b);
-            cancel.set(false);setBusy(true);output.setText("");status.setText("Uruchamianie "+b+"…");
-            worker.execute(()->executeRun(b,t,c,g,n,limit,p,ref));
+            final boolean mc=mmprojCpu.isChecked(),fo=flashOff.isChecked();
+            ActivityManager.MemoryInfo mi=new ActivityManager.MemoryInfo();((ActivityManager)getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(mi);
+            long need=model.length()+projector.length()+512L*1024*1024;
+            if(need>mi.availMem){
+                new AlertDialog.Builder(this).setTitle("Mało wolnej pamięci RAM")
+                    .setMessage(String.format(Locale.US,"Model+projektor+bufory potrzebują ok. %.2f GiB, a wolne jest %.2f GiB. Proces native może się wysypać (exit 139). Zamknij inne aplikacje albo wybierz mniejszą kwantyzację. Kontynuować mimo to?",need/1073741824.0,mi.availMem/1073741824.0))
+                    .setPositiveButton("Kontynuuj",(d,w)->launch(b,t,c,g,n,limit,p,ref,mc,fo))
+                    .setNegativeButton("Anuluj",null).show();
+                return;
+            }
+            launch(b,t,c,g,n,limit,p,ref,mc,fo);
         }catch(Exception e){status.setText(e.toString());}
     }
-    private void executeRun(String b,int t,int c,int g,int n,int limit,String promptText,String ref){
+    private void launch(String b,int t,int c,int g,int n,int limit,String p,String ref,boolean mc,boolean fo){
+        cancel.set(false);setBusy(true);output.setText("");status.setText("Uruchamianie "+b+"…");
+        worker.execute(()->executeRun(b,t,c,g,n,limit,p,ref,mc,fo));
+    }
+    private void executeRun(String b,int t,int c,int g,int n,int limit,String promptText,String ref,boolean mc,boolean fo){
         ArrayList<String> cmd=new ArrayList<>(Arrays.asList(executable(b).getAbsolutePath(),"-m",model.getAbsolutePath(),"--mmproj",projector.getAbsolutePath(),"--image",image.getAbsolutePath(),"-p",promptText,"-t",""+t,"-c",""+c,"-n",""+n,"-ngl",""+(b.equals("cpu")?0:g),"--temp","0","--seed","42"));
-        if(b.equals("cpu")||g==0)cmd.add("--no-mmproj-offload");
+        if(b.equals("cpu")||g==0||mc)cmd.add("--no-mmproj-offload");
+        if(fo){cmd.add("--flash-attn");cmd.add("off");}
+        cmd.add("--image-min-tokens");cmd.add("1024");
         // Android java.lang.Process does not expose pid(). The shell prints its PID,
         // then exec replaces that same process with the native binary. Arguments remain separate.
         cmd.addAll(0,Arrays.asList("/system/bin/sh","-c","printf 'FOODCAL_PID=%s\\n' \"$$\"; exec \"$@\"","foodcal"));
@@ -209,9 +228,9 @@ public class MainActivity extends Activity {
         synchronized(lock){full=log.toString();}
         String report="FoodCalAI 0.1.0-bench\n"+new SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z",Locale.US).format(new Date())+
             "\n"+Build.MANUFACTURER+" "+Build.MODEL+" / Android "+Build.VERSION.RELEASE+" / "+Build.HARDWARE+
-            "\nllama.cpp 69e62fc77c911da169cc8726b490028d53bb90fe"+
+            "\nllama.cpp 571cefad8a0a65ffe1301f55d919b841d0da36bb"+
             "\nModel: "+modelName+" ("+model.length()+" bytes)\nProjector: "+projName+" ("+projector.length()+" bytes)\nImage: "+imageName+" ("+image.length()+" bytes)"+
-            "\nBackend: "+b+" | threads "+t+" | context "+c+" | GPU layers "+(b.equals("cpu")?0:g)+" | max tokens "+n+" | temp 0 | seed 42"+
+            "\nBackend: "+b+" | threads "+t+" | context "+c+" | GPU layers "+(b.equals("cpu")?0:g)+" | max tokens "+n+" | temp 0 | seed 42 | mmproj CPU "+mc+" | flash-attn "+(fo?"off":"auto")+" | image-min-tokens 1024"+
             "\nReference kcal: "+(ref.isEmpty()?"n/a":ref)+"\nStatus: "+state+"\nElapsed including load: "+String.format(Locale.US,"%.2f s",elapsed/1000.0)+
             "\nPeak child RSS sampled: "+(peak<0?"n/a":peak/1024+" MiB")+"\nAvailable / total RAM before: "+mem0+"; after: "+memory()+
             "\nBattery temperature: "+temp0+" -> "+batteryTemp()+" | thermal status "+therm0+" -> "+thermal()+

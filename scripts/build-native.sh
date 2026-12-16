@@ -3,7 +3,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 : "${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME}"
-PIN=69e62fc77c911da169cc8726b490028d53bb90fe
+PIN=571cefad8a0a65ffe1301f55d919b841d0da36bb
 mkdir -p native-build app/src/main/jniLibs/arm64-v8a app/src/main/assets
 if [[ ! -d native-build/llama/.git ]]; then
   git init native-build/llama
