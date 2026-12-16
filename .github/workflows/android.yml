@@ -19,12 +19,19 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Set up Android SDK command-line tools
+        uses: android-actions/setup-android@v3
       - name: SDK and native tools
         run: |
-          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358'
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK not configured}}"
+          SDKMANAGER="$(command -v sdkmanager)"
+          "$SDKMANAGER" --version
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358'
           sudo apt-get update
           sudo apt-get install -y ninja-build cmake glslc libvulkan-dev
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          test -f "$SDK_ROOT/ndk/28.2.13676358/build/cmake/android.toolchain.cmake"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/28.2.13676358" >> "$GITHUB_ENV"
       - name: Build native inference
         run: bash scripts/build-native.sh
       - name: Build APK
