@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -39,8 +39,25 @@ jobs:
         run: gradle --no-daemon :app:compileReleaseJavaWithJavac
       - name: Build native inference
         run: bash scripts/build-native.sh
+      - name: Prepare release signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/foodcal-release.keystore"
+            echo "Release signing keystore decoded from secrets."
+          else
+            echo "::warning::KEYSTORE_BASE64 secret not set; APK will use the debug signing key."
+          fi
       - name: Build APK
-        run: gradle --no-daemon :app:assembleRelease
+        env:
+          FOODCAL_KEYSTORE: ${{ runner.temp }}/foodcal-release.keystore
+          FOODCAL_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          FOODCAL_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          FOODCAL_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ ! -f "$FOODCAL_KEYSTORE" ]; then unset FOODCAL_KEYSTORE; fi
+          gradle --no-daemon :app:assembleRelease
       - name: Package
         run: |
           mkdir -p dist
@@ -48,6 +65,8 @@ jobs:
           sha256sum dist/*.apk > dist/SHA256SUMS.txt
           unzip -l dist/*.apk | grep libfoodcal
           unzip -l dist/*.apk | grep -q "lib/arm64-v8a/libfoodcal_cpu.so"
+          unzip -l dist/*.apk | grep -q "lib/arm64-v8a/libfoodcal_vulkan.so"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist/FoodCalAI-0.1.0-bench.apk
       - uses: actions/upload-artifact@v4
         with:
           name: FoodCalAI-0.1.0-bench
@@ -60,5 +79,5 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
           else
-            gh release create "$TAG" dist/* --target "$GITHUB_SHA" --prerelease --title "FoodCalAI 0.1.0 Benchmark" --notes "Experimental offline GGUF multimodal benchmark. Debug signing; no model weights bundled."
+            gh release create "$TAG" dist/* --target "$GITHUB_SHA" --prerelease --title "FoodCalAI 0.1.0 Benchmark" --notes "Experimental offline GGUF multimodal benchmark. no model weights bundled."
           fi

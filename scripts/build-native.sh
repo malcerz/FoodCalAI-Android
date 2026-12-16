@@ -42,9 +42,14 @@ prepare_vulkan_headers() {
 }
 build_backend() {
   local name="$1" vulkan="$2"
-  local dir="$ROOT/native-build/$name"
+    local dir="$ROOT/native-build/$name"
+    # ggml-vulkan calls Vulkan 1.1 entry points (e.g. vkGetPhysicalDeviceFeatures2)
+    # that the android-26 libvulkan.so stub does not export; link Vulkan against
+    # android-28 and gate it in the app. CPU stays at the minSdk baseline.
+    local platform="android-26"
   local -a extra=()
   if [[ "$vulkan" == ON ]]; then
+    platform="android-28"
     local dep="$ROOT/native-build/deps"
     extra+=("-DSPIRV-Headers_DIR=$dep/spirv-install/share/cmake/SPIRV-Headers"
             "-DVulkan_INCLUDE_DIR=$dep/vulkan/include"
@@ -53,7 +58,7 @@ build_backend() {
   fi
   cmake -S native-build/llama -B "$dir" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
-    -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static \
+    -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM="$platform" -DANDROID_STL=c++_static \
     -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF \
     -DGGML_OPENMP=OFF -DGGML_LLAMAFILE=OFF -DGGML_VULKAN="$vulkan" \
     -DGGML_CPU_KLEIDIAI=OFF -DGGML_BACKEND_DL=OFF -DLLAMA_CURL=OFF \

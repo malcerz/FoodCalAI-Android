@@ -58,8 +58,8 @@ public class MainActivity extends Activity {
         android.content.SharedPreferences prefs=getPreferences(MODE_PRIVATE);
         modelName=prefs.getString("model",""); projName=prefs.getString("projector",""); imageName=prefs.getString("image","");
         refreshFiles();
-        text("Backend"); backend=new Spinner(this); ArrayList<String> backends=new ArrayList<>(); backends.add("cpu"); if(executable("vulkan").isFile()) backends.add("vulkan"); backend.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,backends)); root.addView(backend);
-        if(backends.size()==1) text("Vulkan niedostępny w tym APK. CPU: wersja bazowa.");
+        text("Backend"); backend=new Spinner(this); ArrayList<String> backends=new ArrayList<>(); backends.add("cpu"); if(executable("vulkan").isFile()&&Build.VERSION.SDK_INT>=28) backends.add("vulkan"); backend.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,backends)); root.addView(backend);
+        if(backends.size()==1) text(Build.VERSION.SDK_INT<28?"Vulkan wymaga Androida 9 (API 28) lub nowszego. CPU: wersja bazowa.":"Vulkan niedostępny w tym APK. CPU: wersja bazowa.");
         threads=field("Wątki CPU","6",true); context=field("Kontekst (tokeny)","4096",true); layers=field("Warstwy GPU (tylko Vulkan)","99",true); tokens=field("Maks. tokenów odpowiedzi","768",true); timeout=field("Limit czasu (sekundy)","600",true);
         reference=field("Kalorie referencyjne (opcjonalnie, kcal)","",true);
         prompt=field("Polecenie modelu (identyczne dla porównań)",DEFAULT_PROMPT,false);
