@@ -1,2 +1,17 @@
-# FoodCalAI-Android
-Offline food vision benchmark for Android.
+# FoodCalAI Android – 0.1.0-bench
+
+Experimental offline food-image benchmark for arm64 Android. No INTERNET permission, no paid API. Native llama.cpp mtmd CLI pinned to the revision tested by the Food-R1 GGUF converter. No weights bundled.
+
+## Model files
+- https://huggingface.co/AKMESSI/Food-R1-GGUF : Food-R1-Q6_K.gguf (first candidate), Food-R1-Q5_K_M.gguf (lower memory), mmproj-Food-R1-F16.gguf (required matching projector).
+- Other GGUF models only if supported by this llama.cpp revision and paired with their own projector. Boba is not bundled or claimed supported; it requires separate conversion/runtime verification.
+- Download in a browser and select files in the app. Imported files are copied into private storage (extra space needed); clearing app data removes copies.
+
+## Run
+Select model, projector, image. Set threads, context, GPU layers, output limit and prompt. CPU is baseline; Vulkan is experimental and only selectable if the APK contains its binary. Each run starts a fresh process, so elapsed time includes loading and inference. Native logs include timing when available. Peak child RSS sampled from /proc (may be denied); battery readings refer to the whole device and may be unsupported. Run same photo/prompt/settings for comparisons. Export via Share report. Optional reference calories are for manual comparison only.
+
+## Build
+GitHub Actions builds a prerelease APK, signed with a CI debug key. Such keys are not stable across clean runners; future upgrades may need uninstall/reinstall unless persistent signing is configured. No autoupdater in this prototype. No nutrition database or meal diary yet. No OpenCL/NPU backend yet. Results are estimates, not measured nutritional facts.
+
+## License
+Project code MIT; llama.cpp MIT (license included in APK assets). Model licenses are separate; obtain from the linked model repositories.

@@ -1,0 +1,213 @@
+package pl.malcerz.foodcalai;
+
+import android.app.*;
+import android.content.*;
+import android.database.Cursor;
+import android.graphics.*;
+import android.net.Uri;
+import android.os.*;
+import android.provider.OpenableColumns;
+import android.view.*;
+import android.widget.*;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+
+public class MainActivity extends Activity {
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final AtomicBoolean cancel = new AtomicBoolean();
+    private volatile Process process;
+    private volatile boolean busy;
+    private TextView modelLabel, projLabel, photoLabel, status, output;
+    private ImageView preview;
+    private Button modelButton, projButton, photoButton, cameraButton, run, stop, share, clear;
+    private EditText threads, context, layers, tokens, timeout, prompt, reference;
+    private Spinner backend;
+    private File model, projector, image;
+    private String modelName="", projName="", imageName="";
+    private String lastReport="";
+    private static final String DEFAULT_PROMPT = "Analyze this meal image. Identify visible foods and estimate each portion weight in grams. Estimate total calories (kcal), protein, fat and carbohydrates in grams. Give a plausible calorie range and explain uncertainty from hidden ingredients. Return concise JSON with ingredients (name, grams, kcal), total_kcal, protein_g, fat_g, carbohydrate_g, kcal_low, kcal_high, uncertainty. Do not invent precise measurements.";
+    private int dp(int x) { return (int)(x*getResources().getDisplayMetrics().density+0.5f); }
+    private LinearLayout root;
+    private TextView text(String s) { TextView t=new TextView(this); t.setText(s); t.setTextSize(15); root.addView(t); return t; }
+    private Button button(String s,Runnable action) { Button b=new Button(this); b.setText(s); b.setAllCaps(false); b.setOnClickListener(v->action.run()); root.addView(b); return b; }
+    private EditText field(String label,String value,boolean numeric) {
+        text(label); EditText e=new EditText(this);
+        if(numeric) e.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        else { e.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE); e.setMinLines(3); }
+        e.setText(value); root.addView(e); return e;
+    }
+    private File executable(String b) {return new File(getApplicationInfo().nativeLibraryDir,"libfoodcal_"+b+".so");}
+    @Override public void onCreate(Bundle b) {
+        super.onCreate(b);
+        ScrollView scroll=new ScrollView(this); root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(dp(16),dp(26),dp(16),dp(28)); scroll.addView(root); setContentView(scroll);
+        TextView title=text("FoodCalAI • 0.1.0-bench"); title.setTextSize(23); title.setTypeface(null,Typeface.BOLD);
+        text(Build.MANUFACTURER+" "+Build.MODEL+" / Android "+Build.VERSION.RELEASE+" / "+Build.SUPPORTED_ABIS[0]);
+        text("Lokalny benchmark GGUF. Zdjęcia nie są wysyłane. Model i projektor muszą pochodzić z tej samej konwersji.");
+        modelButton=button("Wybierz model GGUF",()->pick(1,"*/*")); modelLabel=text("Nie wybrano modelu");
+        projButton=button("Wybierz projektor mmproj",()->pick(2,"*/*")); projLabel=text("Nie wybrano projektora");
+        photoButton=button("Wybierz zdjęcie",()->pick(3,"image/*")); photoLabel=text("Nie wybrano zdjęcia");
+        cameraButton=button("Zrób zdjęcie (pełna rozdzielczość)",this::takePhoto);
+        preview=new ImageView(this); preview.setAdjustViewBounds(true); preview.setMaxHeight(dp(240)); root.addView(preview,new LinearLayout.LayoutParams(-1,-2));
+        model=new File(getFilesDir(),"model.gguf"); projector=new File(getFilesDir(),"mmproj.gguf"); image=new File(getFilesDir(),"meal.jpg");
+        android.content.SharedPreferences prefs=getPreferences(MODE_PRIVATE);
+        modelName=prefs.getString("model",""); projName=prefs.getString("projector",""); imageName=prefs.getString("image","");
+        refreshFiles();
+        text("Backend"); backend=new Spinner(this); ArrayList<String> backends=new ArrayList<>(); backends.add("cpu"); if(executable("vulkan").isFile()) backends.add("vulkan"); backend.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,backends)); root.addView(backend);
+        if(backends.size()==1) text("Vulkan niedostępny w tym APK. CPU: wersja bazowa.");
+        threads=field("Wątki CPU","6",true); context=field("Kontekst (tokeny)","4096",true); layers=field("Warstwy GPU (tylko Vulkan)","99",true); tokens=field("Maks. tokenów odpowiedzi","768",true); timeout=field("Limit czasu (sekundy)","600",true);
+        reference=field("Kalorie referencyjne (opcjonalnie, kcal)","",true);
+        prompt=field("Polecenie modelu (identyczne dla porównań)",DEFAULT_PROMPT,false);
+        run=button("Uruchom benchmark",this::startRun); stop=button("Przerwij",()->{cancel.set(true); Process p=process;if(p!=null)p.destroy();}); stop.setEnabled(false);
+        share=button("Udostępnij raport TXT",this::shareReport); share.setEnabled(false);
+        clear=button("Usuń zaimportowane pliki",()->new AlertDialog.Builder(this).setMessage("Usunąć lokalne kopie modelu, projektora i zdjęcia?").setPositiveButton("Usuń",(d,w)->{model.delete();projector.delete();image.delete();modelName=projName=imageName="";saveNames();refreshFiles();}).setNegativeButton("Anuluj",null).show());
+        status=text("Gotowy."); output=text(""); output.setTextIsSelectable(true); output.setTypeface(Typeface.MONOSPACE); output.setTextSize(12);
+    }
+    private void saveNames() {getPreferences(MODE_PRIVATE).edit().putString("model",modelName).putString("projector",projName).putString("image",imageName).apply();}
+    private String size(File f) {return String.format(Locale.US,"%.2f GB",f.length()/1e9);}
+    private void refreshFiles() {
+        modelLabel.setText(model.isFile()?modelName+" · "+size(model):"Nie wybrano modelu");
+        projLabel.setText(projector.isFile()?projName+" · "+size(projector):"Nie wybrano projektora");
+        photoLabel.setText(image.isFile()?imageName:"Nie wybrano zdjęcia");
+        preview.setImageDrawable(null);
+        if(image.isFile()) {BitmapFactory.Options o=new BitmapFactory.Options();o.inSampleSize=3; preview.setImageBitmap(BitmapFactory.decodeFile(image.getAbsolutePath(),o));}
+    }
+    private void pick(int id,String type) {
+        Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT); i.setType(type); i.addCategory(Intent.CATEGORY_OPENABLE);
+        try {startActivityForResult(i,id);} catch(Exception e){status.setText(e.toString());}
+    }
+    private Uri cameraUri;
+    private void takePhoto() {
+        try {
+            ContentValues v=new ContentValues(); v.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME,"FoodCalAI-"+System.currentTimeMillis()+".jpg"); v.put(android.provider.MediaStore.Images.Media.MIME_TYPE,"image/jpeg");
+            if(Build.VERSION.SDK_INT<29){pick(3,"image/*"); return;}
+            cameraUri=getContentResolver().insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,v);
+            if(cameraUri==null)throw new IOException("Nie można utworzyć zdjęcia");
+            Intent i=new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE); i.putExtra(android.provider.MediaStore.EXTRA_OUTPUT,cameraUri); i.setClipData(ClipData.newRawUri("image",cameraUri)); i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            startActivityForResult(i,4);
+        } catch(Exception e){status.setText(e.toString()); if(cameraUri!=null){getContentResolver().delete(cameraUri,null,null);cameraUri=null;}}
+    }
+    @Override protected void onActivityResult(int request,int result,Intent data) {
+        super.onActivityResult(request,result,data);
+        if(request==4){Uri u=cameraUri;cameraUri=null;if(result==RESULT_OK&&u!=null)importFile(3,u);else if(u!=null)getContentResolver().delete(u,null,null);return;}
+        if(result==RESULT_OK&&data!=null&&data.getData()!=null&&request>=1&&request<=3)importFile(request,data.getData());
+    }
+    private String name(Uri u) {try(Cursor c=getContentResolver().query(u,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst())return c.getString(0);}catch(Exception ignored){}return u.getLastPathSegment();}
+    private void setBusy(boolean b) {
+        busy=b;modelButton.setEnabled(!b);projButton.setEnabled(!b);photoButton.setEnabled(!b);cameraButton.setEnabled(!b);run.setEnabled(!b);clear.setEnabled(!b);backend.setEnabled(!b);stop.setEnabled(b);share.setEnabled(!b&&!lastReport.isEmpty());
+        if(b)getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+    private void importFile(int kind,Uri uri) {
+        if(busy)return; cancel.set(false);setBusy(true);
+        final File target=kind==1?model:kind==2?projector:image;
+        final File temp=new File(target.getPath()+".part");
+        final String filename=name(uri);
+        status.setText("Importowanie: "+filename);
+        worker.execute(()->{
+            try {
+                temp.delete();
+                if(kind==3) {
+                    // Normalize image orientation and bound resolution, avoiding loading full camera bitmap.
+                    Bitmap bmp;
+                    if(Build.VERSION.SDK_INT>=28){
+                        bmp=ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(),uri),(decoder,info,src)->{
+                            int w=info.getSize().getWidth(),h=info.getSize().getHeight();
+                            float s=Math.min(1f,1600f/Math.max(w,h));decoder.setTargetSize(Math.max(1,(int)(w*s)),Math.max(1,(int)(h*s)));decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                        });
+                    }else{
+                        BitmapFactory.Options opts=new BitmapFactory.Options();opts.inJustDecodeBounds=true;
+                        try(InputStream in=getContentResolver().openInputStream(uri)){BitmapFactory.decodeStream(in,null,opts);}
+                        opts.inJustDecodeBounds=false;opts.inSampleSize=1;while(Math.max(opts.outWidth,opts.outHeight)/opts.inSampleSize>1600)opts.inSampleSize*=2;
+                        try(InputStream in=getContentResolver().openInputStream(uri)){bmp=BitmapFactory.decodeStream(in,null,opts);}
+                    }
+                    if(bmp==null)throw new IOException("Nieprawidłowy obraz");
+                    try(FileOutputStream out=new FileOutputStream(temp)){if(!bmp.compress(Bitmap.CompressFormat.JPEG,93,out))throw new IOException("JPEG encode failed");}finally{bmp.recycle();}
+                }else{
+                    long total=0,last=0;
+                    try(InputStream in=getContentResolver().openInputStream(uri);FileOutputStream out=new FileOutputStream(temp)){
+                        if(in==null)throw new IOException("Brak dostępu do pliku");
+                        byte[] magic=new byte[4];int got=0;while(got<4){int n=in.read(magic,got,4-got);if(n<0)break;got+=n;}if(got!=4||!Arrays.equals(magic,new byte[]{71,71,85,70}))throw new IOException("Plik nie jest GGUF");
+                        out.write(magic);total=4;
+                        byte[] buffer=new byte[1024*1024];int n;
+                        while((n=in.read(buffer))!=-1){if(cancel.get())throw new InterruptedIOException("Anulowano");out.write(buffer,0,n);total+=n;if(total-last>=64L*1024*1024){last=total;final long t=total;ui.post(()->status.setText(String.format(Locale.US,"Import %s: %.2f GB",filename,t/1e9)));}}
+                    }
+                }
+                if(cancel.get())throw new InterruptedIOException("Anulowano");
+                android.system.Os.rename(temp.getAbsolutePath(),target.getAbsolutePath());
+                ui.post(()->{if(kind==1)modelName=filename;else if(kind==2)projName=filename;else imageName=filename;saveNames();refreshFiles();status.setText("Zaimportowano "+filename);setBusy(false);});
+            }catch(Throwable e){temp.delete();ui.post(()->{status.setText("Import: "+e);setBusy(false);});}
+        });
+    }
+    private int number(EditText e,int min,int max){int n=Integer.parseInt(e.getText().toString());if(n<min||n>max)throw new IllegalArgumentException("Zakres: "+min+"–"+max);return n;}
+    private String batteryTemp(){Intent i=registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));if(i==null)return "n/a";int v=i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,Integer.MIN_VALUE);return v==Integer.MIN_VALUE?"n/a":String.format(Locale.US,"%.1f C",v/10.0);}
+    private long charge(){return ((BatteryManager)getSystemService(BATTERY_SERVICE)).getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);}
+    private long current(){return ((BatteryManager)getSystemService(BATTERY_SERVICE)).getLongProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);}
+    private int thermal(){return Build.VERSION.SDK_INT>=29?((PowerManager)getSystemService(POWER_SERVICE)).getCurrentThermalStatus():-1;}
+    private String memory(){ActivityManager.MemoryInfo m=new ActivityManager.MemoryInfo();((ActivityManager)getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(m);return String.format(Locale.US,"%.2f / %.2f GiB",m.availMem/1073741824.0,m.totalMem/1073741824.0);}
+    private long rss(Process p){
+        if(Build.VERSION.SDK_INT<33)return -1;
+        try(BufferedReader r=new BufferedReader(new FileReader("/proc/"+p.pid()+"/status"))){String line;while((line=r.readLine())!=null)if(line.startsWith("VmHWM:"))return Long.parseLong(line.trim().split("\\s+")[1]);}catch(Throwable ignored){}return -1;
+    }
+    private void startRun(){
+        if(busy)return;
+        if(!model.isFile()||!projector.isFile()||!image.isFile()){status.setText("Wybierz model, projektor i zdjęcie.");return;}
+        try{
+            final int t=number(threads,1,16),c=number(context,1024,32768),g=number(layers,0,999),n=number(tokens,16,4096),limit=number(timeout,10,3600);
+            final String b=backend.getSelectedItem().toString(),p=prompt.getText().toString(),ref=reference.getText().toString();
+            if(p.trim().isEmpty())throw new IllegalArgumentException("Puste polecenie");
+            if(!executable(b).isFile())throw new IOException("Brak silnika "+b);
+            cancel.set(false);setBusy(true);output.setText("");status.setText("Uruchamianie "+b+"…");
+            worker.execute(()->executeRun(b,t,c,g,n,limit,p,ref));
+        }catch(Exception e){status.setText(e.toString());}
+    }
+    private void executeRun(String b,int t,int c,int g,int n,int limit,String promptText,String ref){
+        ArrayList<String> cmd=new ArrayList<>(Arrays.asList(executable(b).getAbsolutePath(),"-m",model.getAbsolutePath(),"--mmproj",projector.getAbsolutePath(),"--image",image.getAbsolutePath(),"-p",promptText,"-t",""+t,"-c",""+c,"-n",""+n,"-ngl",""+(b.equals("cpu")?0:g),"--temp","0","--seed","42"));
+        if(b.equals("cpu")||g==0)cmd.add("--no-mmproj-offload");
+        StringBuilder log=new StringBuilder(); Object lock=new Object();
+        long q0=charge(),start=SystemClock.elapsedRealtime(),peak=-1,samples=0;double sumCurrent=0;
+        String temp0=batteryTemp(),mem0=memory();int therm0=thermal(),exit=-999;
+        String state="ERROR";Thread reader=null;
+        try{
+            ProcessBuilder pb=new ProcessBuilder(cmd);pb.directory(getFilesDir());pb.redirectErrorStream(true);pb.environment().put("LD_LIBRARY_PATH",getApplicationInfo().nativeLibraryDir);
+            Process child=pb.start();process=child;child.getOutputStream().close();
+            reader=new Thread(()->{
+                try(Reader in=new InputStreamReader(child.getInputStream(),StandardCharsets.UTF_8)){
+                    char[] buf=new char[2048];int count;
+                    while((count=in.read(buf))!=-1){synchronized(lock){log.append(buf,0,count);if(log.length()>300000)log.delete(0,log.length()-300000);}}
+                }catch(IOException ignored){}
+            },"native-log");reader.start();
+            while(true){
+                long elapsed=SystemClock.elapsedRealtime()-start;
+                peak=Math.max(peak,rss(child));long cur=current();if(cur!=Long.MIN_VALUE&&Math.abs(cur)<20000000){sumCurrent+=cur;samples++;}
+                if(cancel.get()||elapsed>=limit*1000L){state=cancel.get()?"CANCELLED":"TIMEOUT";child.destroy();if(!child.waitFor(2,TimeUnit.SECONDS))child.destroyForcibly();child.waitFor(3,TimeUnit.SECONDS);break;}
+                if(child.waitFor(1,TimeUnit.SECONDS)){exit=child.exitValue();state=exit==0?"EXIT 0":"NATIVE EXIT "+exit;break;}
+                final long seconds=elapsed/1000;final long pk=peak;final String tail;
+                synchronized(lock){tail=log.substring(Math.max(0,log.length()-5000));}
+                ui.post(()->{status.setText(b+" · "+seconds+" s · RSS "+(pk<0?"n/a":pk/1024+" MiB"));output.setText(tail);});
+            }
+            if(reader!=null)reader.join(3000);
+        }catch(Throwable e){synchronized(lock){log.append("\n").append(e).append("\n");}state="ERROR "+e.getClass().getSimpleName();}
+        finally{Process p=process;if(p!=null&&p.isAlive())p.destroyForcibly();process=null;}
+        long elapsed=SystemClock.elapsedRealtime()-start,q1=charge();
+        String full;
+        synchronized(lock){full=log.toString();}
+        String report="FoodCalAI 0.1.0-bench\n"+new SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z",Locale.US).format(new Date())+
+            "\n"+Build.MANUFACTURER+" "+Build.MODEL+" / Android "+Build.VERSION.RELEASE+" / "+Build.HARDWARE+
+            "\nllama.cpp 69e62fc77c911da169cc8726b490028d53bb90fe"+
+            "\nModel: "+modelName+" ("+model.length()+" bytes)\nProjector: "+projName+" ("+projector.length()+" bytes)\nImage: "+imageName+" ("+image.length()+" bytes)"+
+            "\nBackend: "+b+" | threads "+t+" | context "+c+" | GPU layers "+(b.equals("cpu")?0:g)+" | max tokens "+n+" | temp 0 | seed 42"+
+            "\nReference kcal: "+(ref.isEmpty()?"n/a":ref)+"\nStatus: "+state+"\nElapsed including load: "+String.format(Locale.US,"%.2f s",elapsed/1000.0)+
+            "\nPeak child RSS sampled: "+(peak<0?"n/a":peak/1024+" MiB")+"\nAvailable / total RAM before: "+mem0+"; after: "+memory()+
+            "\nBattery temperature: "+temp0+" -> "+batteryTemp()+" | thermal status "+therm0+" -> "+thermal()+
+            "\nDevice charge delta (uAh, positive=discharge): "+(q0>0&&q1>0?Long.toString(q0-q1):"n/a")+
+            "\nMean sampled device current (uA, negative=discharge): "+(samples>0?String.format(Locale.US,"%.0f",sumCurrent/samples):"n/a")+
+            "\nBattery measures entire device, not model alone.\nPrompt: "+promptText+"\n=== NATIVE OUTPUT ===\n"+full;
+        final String finish=state;ui.post(()->{lastReport=report;output.setText(report);status.setText("Zakończono: "+finish);setBusy(false);});
+    }
+    private void shareReport(){if(lastReport.isEmpty())return;Intent i=new Intent(Intent.ACTION_SEND);i.setType("text/plain");i.putExtra(Intent.EXTRA_SUBJECT,"FoodCalAI benchmark");i.putExtra(Intent.EXTRA_TEXT,lastReport);startActivity(Intent.createChooser(i,"Udostępnij raport"));}
+    @Override protected void onDestroy(){cancel.set(true);Process p=process;if(p!=null)p.destroy();worker.shutdown();super.onDestroy();}
+}
