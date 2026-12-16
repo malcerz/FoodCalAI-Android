@@ -149,9 +149,9 @@ public class MainActivity extends Activity {
     private long current(){return ((BatteryManager)getSystemService(BATTERY_SERVICE)).getLongProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);}
     private int thermal(){return Build.VERSION.SDK_INT>=29?((PowerManager)getSystemService(POWER_SERVICE)).getCurrentThermalStatus():-1;}
     private String memory(){ActivityManager.MemoryInfo m=new ActivityManager.MemoryInfo();((ActivityManager)getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(m);return String.format(Locale.US,"%.2f / %.2f GiB",m.availMem/1073741824.0,m.totalMem/1073741824.0);}
-    private long rss(Process p){
-        if(Build.VERSION.SDK_INT<33)return -1;
-        try(BufferedReader r=new BufferedReader(new FileReader("/proc/"+p.pid()+"/status"))){String line;while((line=r.readLine())!=null)if(line.startsWith("VmHWM:"))return Long.parseLong(line.trim().split("\\s+")[1]);}catch(Throwable ignored){}return -1;
+    private long rss(long pid){
+        if(pid<=0)return -1;
+        try(BufferedReader r=new BufferedReader(new FileReader("/proc/"+pid+"/status"))){String line;while((line=r.readLine())!=null)if(line.startsWith("VmHWM:"))return Long.parseLong(line.trim().split("\\s+")[1]);}catch(Throwable ignored){}return -1;
     }
     private void startRun(){
         if(busy)return;
@@ -168,6 +168,10 @@ public class MainActivity extends Activity {
     private void executeRun(String b,int t,int c,int g,int n,int limit,String promptText,String ref){
         ArrayList<String> cmd=new ArrayList<>(Arrays.asList(executable(b).getAbsolutePath(),"-m",model.getAbsolutePath(),"--mmproj",projector.getAbsolutePath(),"--image",image.getAbsolutePath(),"-p",promptText,"-t",""+t,"-c",""+c,"-n",""+n,"-ngl",""+(b.equals("cpu")?0:g),"--temp","0","--seed","42"));
         if(b.equals("cpu")||g==0)cmd.add("--no-mmproj-offload");
+        // Android java.lang.Process does not expose pid(). The shell prints its PID,
+        // then exec replaces that same process with the native binary. Arguments remain separate.
+        cmd.addAll(0,Arrays.asList("/system/bin/sh","-c","printf 'FOODCAL_PID=%s\\n' \"$\"; exec \"$@\"","foodcal"));
+        AtomicLong childPid=new AtomicLong(-1);
         StringBuilder log=new StringBuilder(); Object lock=new Object();
         long q0=charge(),start=SystemClock.elapsedRealtime(),peak=-1,samples=0;double sumCurrent=0;
         String temp0=batteryTemp(),mem0=memory();int therm0=thermal(),exit=-999;
@@ -176,14 +180,21 @@ public class MainActivity extends Activity {
             ProcessBuilder pb=new ProcessBuilder(cmd);pb.directory(getFilesDir());pb.redirectErrorStream(true);pb.environment().put("LD_LIBRARY_PATH",getApplicationInfo().nativeLibraryDir);
             Process child=pb.start();process=child;child.getOutputStream().close();
             reader=new Thread(()->{
-                try(Reader in=new InputStreamReader(child.getInputStream(),StandardCharsets.UTF_8)){
+                try(BufferedReader in=new BufferedReader(new InputStreamReader(child.getInputStream(),StandardCharsets.UTF_8))){
+                    String first=in.readLine();
+                    if(first!=null){
+                        if(first.startsWith("FOODCAL_PID=")){
+                            try{childPid.set(Long.parseLong(first.substring("FOODCAL_PID=".length()).trim()));}catch(NumberFormatException ignored){}
+                        }
+                        synchronized(lock){log.append(first).append('\n');}
+                    }
                     char[] buf=new char[2048];int count;
                     while((count=in.read(buf))!=-1){synchronized(lock){log.append(buf,0,count);if(log.length()>300000)log.delete(0,log.length()-300000);}}
                 }catch(IOException ignored){}
             },"native-log");reader.start();
             while(true){
                 long elapsed=SystemClock.elapsedRealtime()-start;
-                peak=Math.max(peak,rss(child));long cur=current();if(cur!=Long.MIN_VALUE&&Math.abs(cur)<20000000){sumCurrent+=cur;samples++;}
+                peak=Math.max(peak,rss(childPid.get()));long cur=current();if(cur!=Long.MIN_VALUE&&Math.abs(cur)<20000000){sumCurrent+=cur;samples++;}
                 if(cancel.get()||elapsed>=limit*1000L){state=cancel.get()?"CANCELLED":"TIMEOUT";child.destroy();if(!child.waitFor(2,TimeUnit.SECONDS))child.destroyForcibly();child.waitFor(3,TimeUnit.SECONDS);break;}
                 if(child.waitFor(1,TimeUnit.SECONDS)){exit=child.exitValue();state=exit==0?"EXIT 0":"NATIVE EXIT "+exit;break;}
                 final long seconds=elapsed/1000;final long pk=peak;final String tail;
