@@ -31,10 +31,12 @@ jobs:
           "$SDKMANAGER" --version
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358'
           sudo apt-get update
-          sudo apt-get install -y ninja-build cmake glslc libvulkan-dev
+          sudo apt-get install -y ninja-build cmake glslc libvulkan-dev glslang-tools
           test -f "$SDK_ROOT/ndk/28.2.13676358/build/cmake/android.toolchain.cmake"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/28.2.13676358" >> "$GITHUB_ENV"
+      - name: Compile Java before native inference
+        run: gradle --no-daemon :app:compileReleaseJavaWithJavac
       - name: Build native inference
         run: bash scripts/build-native.sh
       - name: Build APK
@@ -45,6 +47,7 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk dist/FoodCalAI-0.1.0-bench.apk
           sha256sum dist/*.apk > dist/SHA256SUMS.txt
           unzip -l dist/*.apk | grep libfoodcal
+          unzip -l dist/*.apk | grep -q "lib/arm64-v8a/libfoodcal_cpu.so"
       - uses: actions/upload-artifact@v4
         with:
           name: FoodCalAI-0.1.0-bench

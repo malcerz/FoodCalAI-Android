@@ -6,6 +6,7 @@ import android.database.Cursor;
 import android.graphics.*;
 import android.net.Uri;
 import android.os.*;
+import java.lang.Process; // Native child process, not android.os.Process
 import android.provider.OpenableColumns;
 import android.view.*;
 import android.widget.*;
