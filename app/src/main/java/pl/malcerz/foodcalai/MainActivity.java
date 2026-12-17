@@ -28,7 +28,9 @@ public class MainActivity extends Activity {
     private volatile boolean busy;
     private TextView modelLabel, projLabel, photoLabel, status, output;
     private ImageView preview;
-    private Button modelButton, projButton, photoButton, cameraButton, run, stop, share, clear, updateButton;
+    private Button modelButton, projButton, photoButton, cameraButton, run, stop, share, clear, updateButton, suiteButton;
+    private volatile boolean suiteMode;
+    private volatile String suiteLabel="";
     private EditText threads, context, layers, tokens, timeout, prompt, reference, imageTokens;
     private Spinner backend;
     private CheckBox mmprojCpu, flashOff, mmvqOff, serializeVk, noFusionVk;
@@ -77,6 +79,7 @@ public class MainActivity extends Activity {
         run=button("Uruchom benchmark",this::startRun); stop=button("Przerwij",()->{cancel.set(true); Process p=process;if(p!=null)p.destroy();}); stop.setEnabled(false);
         share=button("Udostępnij raport TXT",this::shareReport); share.setEnabled(false);
         clear=button("Usuń zaimportowane pliki",()->new AlertDialog.Builder(this).setMessage("Usunąć lokalne kopie modelu, projektora i zdjęcia?").setPositiveButton("Usuń",(d,w)->{model.delete();projector.delete();image.delete();modelName=projName=imageName="";saveNames();refreshFiles();}).setNegativeButton("Anuluj",null).show());
+        suiteButton=button("Uruchom zestaw testów (auto)",this::startSuite);
         updateButton=button("Sprawdź aktualizacje",()->checkUpdate(true));
         status=text("Gotowy."); output=text(""); output.setTextIsSelectable(true); output.setTypeface(Typeface.MONOSPACE); output.setTextSize(12);
         checkUpdate(false);
@@ -177,7 +180,7 @@ public class MainActivity extends Activity {
     }
     private String name(Uri u) {try(Cursor c=getContentResolver().query(u,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst())return c.getString(0);}catch(Exception ignored){}return u.getLastPathSegment();}
     private void setBusy(boolean b) {
-        busy=b;modelButton.setEnabled(!b);projButton.setEnabled(!b);photoButton.setEnabled(!b);cameraButton.setEnabled(!b);run.setEnabled(!b);clear.setEnabled(!b);backend.setEnabled(!b);mmprojCpu.setEnabled(!b);flashOff.setEnabled(!b);mmvqOff.setEnabled(!b);serializeVk.setEnabled(!b);noFusionVk.setEnabled(!b);stop.setEnabled(b);share.setEnabled(!b&&!lastReport.isEmpty());
+        busy=b;modelButton.setEnabled(!b);projButton.setEnabled(!b);photoButton.setEnabled(!b);cameraButton.setEnabled(!b);run.setEnabled(!b);clear.setEnabled(!b);backend.setEnabled(!b);mmprojCpu.setEnabled(!b);flashOff.setEnabled(!b);mmvqOff.setEnabled(!b);serializeVk.setEnabled(!b);noFusionVk.setEnabled(!b);stop.setEnabled(b);suiteButton.setEnabled(!b);updateButton.setEnabled(!b);share.setEnabled(!b&&!lastReport.isEmpty());
         if(b)getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
     private void importFile(int kind,Uri uri) {
@@ -256,7 +259,7 @@ public class MainActivity extends Activity {
         cancel.set(false);setBusy(true);output.setText("");status.setText("Uruchamianie "+b+"…");
         worker.execute(()->executeRun(b,t,c,g,n,limit,p,ref,mc,fo,mv,sv,nf,it));
     }
-    private void executeRun(String b,int t,int c,int g,int n,int limit,String promptText,String ref,boolean mc,boolean fo,boolean mv,boolean sv,boolean nf,int it){
+    private String executeRun(String b,int t,int c,int g,int n,int limit,String promptText,String ref,boolean mc,boolean fo,boolean mv,boolean sv,boolean nf,int it){
         ArrayList<String> cmd=new ArrayList<>(Arrays.asList(executable(b).getAbsolutePath(),"-m",model.getAbsolutePath(),"--mmproj",projector.getAbsolutePath(),"--image",image.getAbsolutePath(),"-p",promptText,"-t",""+t,"-c",""+c,"-n",""+n,"-ngl",""+(b.equals("cpu")?0:g),"--temp","0","--seed","42"));
         if(b.equals("cpu")||g==0||mc)cmd.add("--no-mmproj-offload");
         if(fo){cmd.add("--flash-attn");cmd.add("off");}
@@ -292,7 +295,7 @@ public class MainActivity extends Activity {
                 if(child.waitFor(1,TimeUnit.SECONDS)){exit=child.exitValue();state=exit==0?"EXIT 0":"NATIVE EXIT "+exit;break;}
                 final long seconds=elapsed/1000;final long pk=peak;final String tail;
                 synchronized(lock){tail=log.substring(Math.max(0,log.length()-5000));}
-                ui.post(()->{status.setText(b+" · "+seconds+" s · RSS "+(pk<0?"n/a":pk/1024+" MiB"));output.setText(tail);});
+                ui.post(()->{status.setText(suiteLabel+b+" · "+seconds+" s · RSS "+(pk<0?"n/a":pk/1024+" MiB"));output.setText(tail);});
             }
             if(reader!=null)reader.join(3000);
         }catch(Throwable e){synchronized(lock){log.append("\n").append(e).append("\n");}state="ERROR "+e.getClass().getSimpleName();}
@@ -311,7 +314,56 @@ public class MainActivity extends Activity {
             "\nDevice charge delta (uAh, positive=discharge): "+(q0>0&&q1>0?Long.toString(q0-q1):"n/a")+
             "\nMean sampled device current (uA, negative=discharge): "+(samples>0?String.format(Locale.US,"%.0f",sumCurrent/samples):"n/a")+
             "\nBattery measures entire device, not model alone.\nPrompt: "+promptText+"\n=== NATIVE OUTPUT ===\n"+full;
-        final String finish=state;ui.post(()->{lastReport=report;output.setText(report);status.setText("Zakończono: "+finish);setBusy(false);});
+        final String finish=state;if(!suiteMode)ui.post(()->{lastReport=report;output.setText(report);status.setText("Zakończono: "+finish);setBusy(false);});
+        return report;
+    }
+
+    // Automatic test suite: fixed matrix over backend/toggles for the currently
+    // imported model+projector+image, one native process per config, summary
+    // first and full per-config reports after it. Cancel stops between/inside runs.
+    private void startSuite(){
+        if(busy)return;
+        if(!model.isFile()||!projector.isFile()||!image.isFile()){status.setText("Wybierz model, projektor i zdjęcie.");return;}
+        if(!executable("vulkan").isFile()||Build.VERSION.SDK_INT<28){status.setText("Zestaw testów wymaga Vulkana (Android 9+).");return;}
+        final String p=prompt.getText().toString();
+        if(p.trim().isEmpty()){status.setText("Puste polecenie");return;}
+        cancel.set(false);suiteMode=true;setBusy(true);output.setText("");
+        worker.execute(()->{
+            String[][] cfg={
+                {"cpu","0","false","false"},
+                {"vulkan","99","false","false"},
+                {"vulkan","99","true","false"},
+                {"vulkan","99","false","true"},
+                {"vulkan","99","true","true"}};
+            String[] names={"CPU baseline","Vulkan bez przełączników","Vulkan serialize","Vulkan no-fusion","Vulkan serialize+no-fusion"};
+            StringBuilder summary=new StringBuilder(),full=new StringBuilder();
+            summary.append("FoodCalAI ").append(versionName()).append(" — zestaw testów\n")
+                .append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z",Locale.US).format(new Date())).append("\n")
+                .append("Model: ").append(modelName).append(" (").append(model.length()).append(" bytes)\n")
+                .append("Projector: ").append(projName).append("\nImage: ").append(imageName)
+                .append("\nStałe: threads 6 | context 4096 | max tokens 256 | mmproj CPU true | flash-attn off | MMVQ force true | image tokens 1024\n\n");
+            for(int i=0;i<cfg.length;i++){
+                if(cancel.get()){summary.append("PRZERWANO przed: ").append(names[i]).append("\n");break;}
+                suiteLabel="Test "+(i+1)+"/"+cfg.length+" "+names[i]+" · ";
+                final String label=suiteLabel;
+                ui.post(()->status.setText(label+"start…"));
+                String report=executeRun(cfg[i][0],6,4096,Integer.parseInt(cfg[i][1]),256,600,p,"",true,true,true,
+                    Boolean.parseBoolean(cfg[i][2]),Boolean.parseBoolean(cfg[i][3]),1024);
+                String st="?";Matcher m=Pattern.compile("Status: ([^\\n]+)").matcher(report);if(m.find())st=m.group(1);
+                String el="?";m=Pattern.compile("Elapsed including load: ([^\\n]+)").matcher(report);if(m.find())el=m.group(1);
+                String enc="?";m=Pattern.compile("encoding done in (\\d+) ms").matcher(report);if(m.find())enc=m.group(1)+" ms";
+                String tail=report.substring(Math.max(0,report.length()-400)).replace("\n"," ");
+                summary.append(i+1).append(". ").append(names[i]).append(" | ").append(st)
+                    .append(" | elapsed ").append(el).append(" | encoding ").append(enc)
+                    .append("\n   koniec wyjścia: ").append(tail).append("\n");
+                full.append("\n===== ").append(names[i]).append(" =====\n").append(report).append("\n");
+                final String sofar=summary.toString();
+                ui.post(()->output.setText(sofar));
+            }
+            suiteLabel="";suiteMode=false;
+            final String all=summary.toString()+full.toString();
+            ui.post(()->{lastReport=all;output.setText(all);status.setText("Zestaw testów zakończony.");setBusy(false);});
+        });
     }
     private void shareReport(){if(lastReport.isEmpty())return;Intent i=new Intent(Intent.ACTION_SEND);i.setType("text/plain");i.putExtra(Intent.EXTRA_SUBJECT,"FoodCalAI benchmark");i.putExtra(Intent.EXTRA_TEXT,lastReport);startActivity(Intent.createChooser(i,"Udostępnij raport"));}
     @Override protected void onDestroy(){cancel.set(true);Process p=process;if(p!=null)p.destroy();worker.shutdown();super.onDestroy();}
