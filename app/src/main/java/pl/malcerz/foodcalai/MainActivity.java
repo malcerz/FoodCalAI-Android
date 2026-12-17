@@ -172,7 +172,7 @@ public class MainActivity extends Activity {
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
         if(request==4){Uri u=cameraUri;cameraUri=null;if(result==RESULT_OK&&u!=null)importFile(3,u);else if(u!=null)getContentResolver().delete(u,null,null);return;}
-                if(result==RESULT_OK&&data!=null&&data.getData()!=null&&request>=1&&request<=3)importFile(request,data.getData()); 
+                if(result==RESULT_OK&&data!=null&&data.getData()!=null&&request>=1&&request<=3)importFile(request,data.getData());
     }
     private String name(Uri u) {try(Cursor c=getContentResolver().query(u,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst())return c.getString(0);}catch(Exception ignored){}return u.getLastPathSegment();}
     private void setBusy(boolean b) {
