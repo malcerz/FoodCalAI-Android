@@ -16,6 +16,9 @@ import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
+import java.net.*;
+import java.security.MessageDigest;
+import java.util.regex.*;
 
 public class MainActivity extends Activity {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -25,7 +28,7 @@ public class MainActivity extends Activity {
     private volatile boolean busy;
     private TextView modelLabel, projLabel, photoLabel, status, output;
     private ImageView preview;
-    private Button modelButton, projButton, photoButton, cameraButton, run, stop, share, clear;
+    private Button modelButton, projButton, photoButton, cameraButton, run, stop, share, clear, updateButton;
     private EditText threads, context, layers, tokens, timeout, prompt, reference, imageTokens;
     private Spinner backend;
     private CheckBox mmprojCpu, flashOff, mmvqOff, serializeVk, noFusionVk;
@@ -74,7 +77,73 @@ public class MainActivity extends Activity {
         run=button("Uruchom benchmark",this::startRun); stop=button("Przerwij",()->{cancel.set(true); Process p=process;if(p!=null)p.destroy();}); stop.setEnabled(false);
         share=button("Udostępnij raport TXT",this::shareReport); share.setEnabled(false);
         clear=button("Usuń zaimportowane pliki",()->new AlertDialog.Builder(this).setMessage("Usunąć lokalne kopie modelu, projektora i zdjęcia?").setPositiveButton("Usuń",(d,w)->{model.delete();projector.delete();image.delete();modelName=projName=imageName="";saveNames();refreshFiles();}).setNegativeButton("Anuluj",null).show());
+        updateButton=button("Sprawdź aktualizacje",()->checkUpdate(true));
         status=text("Gotowy."); output=text(""); output.setTextIsSelectable(true); output.setTypeface(Typeface.MONOSPACE); output.setTextSize(12);
+        checkUpdate(false);
+    }
+
+    // Autoupdate: compare the SHA-256 of the installed APK with the digest of
+    // the prerelease asset on GitHub; download and hand to the system installer.
+    private static final String UPDATE_API="https://api.github.com/repos/malcerz/FoodCalAI-Android/releases/tags/v0.1.0-bench";
+    private void checkUpdate(boolean manual) {
+        worker.execute(()->{
+            try {
+                String json=fetchText(UPDATE_API);
+                String digest=null,url=null;
+                Matcher m=Pattern.compile("\"name\":\\s*\"FoodCalAI-0\\.1\\.0-bench\\.apk\"[\\s\\S]*?\"digest\":\\s*\"sha256:([0-9a-f]+)\"[\\s\\S]*?\"browser_download_url\":\\s*\"([^\"]+)\"").matcher(json);
+                if(m.find()){digest=m.group(1);url=m.group(2);}
+                if(url==null||digest==null)throw new IOException("Brak assetu APK w prerelease");
+                String mine=sha256(new File(getApplicationInfo().sourceDir));
+                if(digest.equals(mine)){ if(manual)ui.post(()->status.setText("Masz najnowszą wersję.")); return; }
+                final String dl=url;
+                ui.post(()->new AlertDialog.Builder(this).setTitle("Dostępna aktualizacja")
+                    .setMessage("W prerelease jest nowszy APK. Pobrać i zainstalować?")
+                    .setPositiveButton("Pobierz i zainstaluj",(d,w)->downloadUpdate(dl))
+                    .setNegativeButton("Później",null).show());
+            } catch(Exception e){ if(manual)ui.post(()->status.setText("Aktualizacja: "+e)); }
+        });
+    }
+    private String fetchText(String u) throws Exception {
+        HttpURLConnection c=(HttpURLConnection)new URL(u).openConnection();
+        c.setRequestProperty("Accept","application/vnd.github+json");
+        c.setConnectTimeout(15000); c.setReadTimeout(30000);
+        try(InputStream in=c.getInputStream()){ return new String(in.readAllBytes(),StandardCharsets.UTF_8); }
+        finally { c.disconnect(); }
+    }
+    private String sha256(File f) throws Exception {
+        MessageDigest md=MessageDigest.getInstance("SHA-256");
+        try(InputStream in=new FileInputStream(f)){ byte[] buf=new byte[1<<16]; int n; while((n=in.read(buf))>0)md.update(buf,0,n); }
+        StringBuilder sb=new StringBuilder(); for(byte b:md.digest())sb.append(String.format(Locale.US,"%02x",b));
+        return sb.toString();
+    }
+    private void downloadUpdate(String url) {
+        status.setText("Pobieranie aktualizacji…");
+        worker.execute(()->{
+            try {
+                File out=new File(getCacheDir(),"update.apk");
+                HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();
+                c.setConnectTimeout(15000); c.setReadTimeout(60000);
+                long total=c.getContentLengthLong(),done=0;
+                try(InputStream in=c.getInputStream();OutputStream os=new FileOutputStream(out)){
+                    byte[] buf=new byte[1<<16]; int n;
+                    while((n=in.read(buf))>0){ os.write(buf,0,n); done+=n;
+                        if(total>0){ final int pct=(int)(done*100/total); ui.post(()->status.setText("Pobieranie aktualizacji: "+pct+"%")); } }
+                } finally { c.disconnect(); }
+                ui.post(()->installUpdate());
+            } catch(Exception e){ ui.post(()->status.setText("Aktualizacja: "+e)); }
+        });
+    }
+    private void installUpdate() {
+        if(Build.VERSION.SDK_INT>=26&&!getPackageManager().canRequestPackageInstalls()){
+            status.setText("Zezwól na instalowanie aplikacji z tego źródła i spróbuj ponownie.");
+            startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+getPackageName())));
+            return;
+        }
+        Uri uri=Uri.parse("content://pl.malcerz.foodcalai.apk/update.apk");
+        Intent i=new Intent(Intent.ACTION_VIEW);
+        i.setDataAndType(uri,"application/vnd.android.package-archive");
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_ACTIVITY_NEW_TASK);
+        startActivity(i);
     }
     private void saveNames() {getPreferences(MODE_PRIVATE).edit().putString("model",modelName).putString("projector",projName).putString("image",imageName).apply();}
     private String size(File f) {return String.format(Locale.US,"%.2f GB",f.length()/1e9);}
@@ -103,7 +172,7 @@ public class MainActivity extends Activity {
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
         if(request==4){Uri u=cameraUri;cameraUri=null;if(result==RESULT_OK&&u!=null)importFile(3,u);else if(u!=null)getContentResolver().delete(u,null,null);return;}
-        if(result==RESULT_OK&&data!=null&&data.getData()!=null&&request>=1&&request<=3)importFile(request,data.getData());
+                if(result==RESULT_OK&&data!=null&&data.getData()!=null&&request>=1&&request<=3)importFile(request,data.getData());
     }
     private String name(Uri u) {try(Cursor c=getContentResolver().query(u,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst())return c.getString(0);}catch(Exception ignored){}return u.getLastPathSegment();}
     private void setBusy(boolean b) {
