@@ -9,6 +9,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    env:
+      VERSION: 0.1.${{ github.run_number }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -57,27 +59,28 @@ jobs:
           FOODCAL_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ ! -f "$FOODCAL_KEYSTORE" ]; then unset FOODCAL_KEYSTORE; fi
+          export FOODCAL_VERSION_NAME="$VERSION" FOODCAL_VERSION_CODE="${{ github.run_number }}"
           gradle --no-daemon :app:assembleRelease
       - name: Package
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk dist/FoodCalAI-0.1.0-bench.apk
+          cp app/build/outputs/apk/release/app-release.apk "dist/FoodCalAI-$VERSION.apk"
           sha256sum dist/*.apk > dist/SHA256SUMS.txt
           unzip -l dist/*.apk | grep libfoodcal
           unzip -l dist/*.apk | grep -q "lib/arm64-v8a/libfoodcal_cpu.so"
           unzip -l dist/*.apk | grep -q "lib/arm64-v8a/libfoodcal_vulkan.so"
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist/FoodCalAI-0.1.0-bench.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "dist/FoodCalAI-$VERSION.apk"
       - uses: actions/upload-artifact@v4
         with:
-          name: FoodCalAI-0.1.0-bench
+          name: FoodCalAI-${{ env.VERSION }}
           path: dist/
-      - name: Publish benchmark prerelease
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG=v0.1.0-bench
+          TAG="v$VERSION"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
           else
-            gh release create "$TAG" dist/* --target "$GITHUB_SHA" --prerelease --title "FoodCalAI 0.1.0 Benchmark" --notes "Experimental offline GGUF multimodal benchmark. no model weights bundled."
+            gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "FoodCalAI $VERSION" --notes "Experimental offline GGUF multimodal benchmark. No model weights bundled."
           fi
