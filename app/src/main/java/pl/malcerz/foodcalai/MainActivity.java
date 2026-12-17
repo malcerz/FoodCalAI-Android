@@ -51,7 +51,7 @@ public class MainActivity extends Activity {
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
         ScrollView scroll=new ScrollView(this); root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(dp(16),dp(26),dp(16),dp(28)); scroll.addView(root); setContentView(scroll);
-        TextView title=text("FoodCalAI • 0.1.0-bench"); title.setTextSize(23); title.setTypeface(null,Typeface.BOLD);
+        TextView title=text("FoodCalAI • "+versionName()); title.setTextSize(23); title.setTypeface(null,Typeface.BOLD);
         text(Build.MANUFACTURER+" "+Build.MODEL+" / Android "+Build.VERSION.RELEASE+" / "+Build.SUPPORTED_ABIS[0]);
         text("Lokalny benchmark GGUF. Zdjęcia nie są wysyłane. Model i projektor muszą pochodzić z tej samej konwersji.");
         modelButton=button("Wybierz model GGUF",()->pick(1,"*/*")); modelLabel=text("Nie wybrano modelu");
@@ -84,20 +84,21 @@ public class MainActivity extends Activity {
 
     // Autoupdate: compare the SHA-256 of the installed APK with the digest of
     // the prerelease asset on GitHub; download and hand to the system installer.
-    private static final String UPDATE_API="https://api.github.com/repos/malcerz/FoodCalAI-Android/releases/tags/v0.1.0-bench";
+    private static final String UPDATE_API="https://api.github.com/repos/malcerz/FoodCalAI-Android/releases/latest";
+        private String versionName(){try{return getPackageManager().getPackageInfo(getPackageName(),0).versionName;}catch(Exception e){return "?";}}
     private void checkUpdate(boolean manual) {
         worker.execute(()->{
             try {
                 String json=fetchText(UPDATE_API);
                 String digest=null,url=null;
-                Matcher m=Pattern.compile("\"name\":\\s*\"FoodCalAI-0\\.1\\.0-bench\\.apk\"[\\s\\S]*?\"digest\":\\s*\"sha256:([0-9a-f]+)\"[\\s\\S]*?\"browser_download_url\":\\s*\"([^\"]+)\"").matcher(json);
+                Matcher m=Pattern.compile("\"name\":\\s*\"FoodCalAI-[^\"]+\\.apk\"[\\s\\S]*?\"digest\":\\s*\"sha256:([0-9a-f]+)\"[\\s\\S]*?\"browser_download_url\":\\s*\"([^\"]+)\"").matcher(json);
                 if(m.find()){digest=m.group(1);url=m.group(2);}
-                if(url==null||digest==null)throw new IOException("Brak assetu APK w prerelease");
+                if(url==null||digest==null)throw new IOException("Brak assetu APK w Release");
                 String mine=sha256(new File(getApplicationInfo().sourceDir));
                 if(digest.equals(mine)){ if(manual)ui.post(()->status.setText("Masz najnowszą wersję.")); return; }
                 final String dl=url;
                 ui.post(()->new AlertDialog.Builder(this).setTitle("Dostępna aktualizacja")
-                    .setMessage("W prerelease jest nowszy APK. Pobrać i zainstalować?")
+                    .setMessage("W najnowszym Release jest nowszy APK. Pobrać i zainstalować?")
                     .setPositiveButton("Pobierz i zainstaluj",(d,w)->downloadUpdate(dl))
                     .setNegativeButton("Później",null).show());
             } catch(Exception e){ if(manual)ui.post(()->status.setText("Aktualizacja: "+e)); }
@@ -299,7 +300,7 @@ public class MainActivity extends Activity {
         long elapsed=SystemClock.elapsedRealtime()-start,q1=charge();
         String full;
         synchronized(lock){full=log.toString();}
-        String report="FoodCalAI 0.1.0-bench\n"+new SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z",Locale.US).format(new Date())+
+        String report="FoodCalAI "+versionName()+"\n"+new SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z",Locale.US).format(new Date())+
             "\n"+Build.MANUFACTURER+" "+Build.MODEL+" / Android "+Build.VERSION.RELEASE+" / "+Build.HARDWARE+
             "\nllama.cpp 571cefad8a0a65ffe1301f55d919b841d0da36bb"+
             "\nModel: "+modelName+" ("+model.length()+" bytes)\nProjector: "+projName+" ("+projector.length()+" bytes)\nImage: "+imageName+" ("+image.length()+" bytes)"+
