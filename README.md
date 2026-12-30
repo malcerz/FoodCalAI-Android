@@ -1,17 +1,18 @@
-# FoodCalAI Android
+# FoodCalAI Android — Hexagon NPU benchmark
 
-Experimental offline food-image benchmark for arm64 Android. No INTERNET permission, no paid API. Native llama.cpp mtmd CLI pinned to the revision tested by the Food-R1 GGUF converter. No weights bundled.
+Offline food-image GGUF benchmark for Qualcomm Snapdragon Android 14+ (ARM64). No paid API. The only selectable inference path is Hexagon HTP. No CPU-only or Vulkan benchmark, no automatic retry on CPU. The CPU host code remains required by llama.cpp for scheduling, tokenization, image preparation and unsupported operations; this version does not claim that every tensor operation is executed by NPU.
 
 ## Model files
-- https://huggingface.co/AKMESSI/Food-R1-GGUF : Food-R1-Q6_K.gguf (first candidate), Food-R1-Q5_K_M.gguf (lower memory), mmproj-Food-R1-F16.gguf (required matching projector).
-- Other GGUF models only if supported by this llama.cpp revision and paired with their own projector. Boba is not bundled or claimed supported; it requires separate conversion/runtime verification.
-- Download in a browser and select files in the app. Imported files are copied into private storage (extra space needed); clearing app data removes copies.
+- https://huggingface.co/AKMESSI/Food-R1-GGUF : Food-R1 Q6_K (existing test model) or Q5_K_M, and matching mmproj-Food-R1-F16.gguf.
+- https://huggingface.co/Doses-AI/boba-0.8b-food-GGUF : Boba F16 or Q4_K_M and matching projector. Actual architecture/quantization support needs hardware verification.
+- Download separately and import in the app. Models are copied into private storage.
 
-## Run
-Select model, projector, image. Set threads, context, GPU layers, output limit and prompt. CPU is baseline; Vulkan is experimental and only selectable if the APK contains its binary. On Adreno devices the mmproj projector defaults to CPU and flash attention defaults to off (both toggleable), image tokens (min and max) default to 1024 for Qwen-VL grounding, MMVQ can be forced for quantized models on Adreno drivers that fail to compile the dequant mul_mat_vec_q pipelines (the build also patches ggml-vulkan to skip pipelines whose creation fails instead of aborting), serialize-submissions and disable-fusion diagnostic toggles are available for Adreno device-lost issues, and the app warns before a run whose model+projector size exceeds available RAM. Each run starts a fresh process, so elapsed time includes loading and inference. Native logs include timing when available. Peak child RSS sampled from /proc (may be denied); battery readings refer to the whole device and may be unsupported. Run same photo/prompt/settings for comparisons. Export via Share report. Optional reference calories are for manual comparison only.
+## NPU test
+The existing pinned llama.cpp revision 571cefad8a0a65ffe1301f55d919b841d0da36bb already contains native Hexagon FastRPC support. The build uses its documented Snapdragon Android toolchain image v0.8, real GGML_HEXAGON (not stub), an ARM64 CLI and DSP libraries v73/v75/v79/v81/v85 as assets. Both the text model and vision projector explicitly request HTP. Device firmware must permit FastRPC and loading the DSP libraries from the ordinary Android app. No root or privilege escalation is attempted.
+- Start with one HTP session for Boba, two virtual sessions for Food-R1. Sessions are not separate physical NPUs. Sustained high performance/W8A8 default; balanced power and HMX FP16 precision are selectable.
+- A local instrumentation marker is emitted only for a successful DSP response containing operations. The report records a lower bound of successful HTP batches; a zero exit without proof or with a detected DSP failure is marked NPU NOT VERIFIED. This verifies some NPU work, not exclusive NPU execution or the proportion of offloaded operators.
+- Reports include elapsed time, memory, battery and thermal readings. No external inference or model upload. The app still has Internet permission for its existing GitHub update check.
+- NPU runtime compatibility, model accuracy and latency must be tested on a physical device; a successful CI build is not sufficient.
 
-## Build
-GitHub Actions builds an APK and publishes it as a versioned GitHub Release (version 0.1.<run number>, versionCode = run number). When the `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS` and `KEY_PASSWORD` repository secrets are set, the APK is signed with that persistent dev key; otherwise it falls back to a CI debug key, which is not stable across clean runners and may require uninstall/reinstall for upgrades. The Vulkan backend is linked against Android API 28 (Vulkan 1.1 entry points) and is only offered on Android 9+; the CPU backend remains the API 26 baseline. The app checks the latest GitHub Release at startup (INTERNET permission; inference itself stays offline) and offers to download and install a newer APK when its SHA-256 differs from the installed one. The "Uruchom zestaw testów (auto)" button runs a fixed matrix (CPU baseline, Vulkan plain, serialize only, no-fusion only, both; 99 GPU layers, 256 max tokens) for the imported model/projector/image and produces one shareable summary plus full per-config reports. No nutrition database or meal diary yet. No OpenCL/NPU backend yet. Results are estimates, not measured nutritional facts.
-
-## License
-Project code MIT; llama.cpp MIT (license included in APK assets). Model licenses are separate; obtain from the linked model repositories.
+## Build and update
+GitHub Actions uses Android SDK 35, the upstream Snapdragon toolchain Docker image and persistent release-signing secrets when configured; otherwise debug signing is used. It verifies the APK includes the HTP executable and DSP assets and excludes the legacy CPU/Vulkan executables. Version and versionCode follow the run number. Existing GitHub Release autoupdate preserved. Model weights not bundled. Project code and llama.cpp MIT; model and SDK dependencies have their own licenses.

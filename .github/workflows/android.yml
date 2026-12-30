@@ -33,13 +33,14 @@ jobs:
           "$SDKMANAGER" --version
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358'
           sudo apt-get update
-          sudo apt-get install -y ninja-build cmake glslc libvulkan-dev glslang-tools
+          sudo apt-get install -y ninja-build cmake
+          docker --version
           test -f "$SDK_ROOT/ndk/28.2.13676358/build/cmake/android.toolchain.cmake"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/28.2.13676358" >> "$GITHUB_ENV"
       - name: Compile Java before native inference
         run: gradle --no-daemon :app:compileReleaseJavaWithJavac
-      - name: Build native inference
+      - name: Build native Hexagon HTP inference (no CPU/Vulkan executable)
         run: bash scripts/build-native.sh
       - name: Prepare release signing
         env:
@@ -66,9 +67,12 @@ jobs:
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk "dist/FoodCalAI-$VERSION.apk"
           sha256sum dist/*.apk > dist/SHA256SUMS.txt
-          unzip -l dist/*.apk | grep libfoodcal
-          unzip -l dist/*.apk | grep -q "lib/arm64-v8a/libfoodcal_cpu.so"
-          unzip -l dist/*.apk | grep -q "lib/arm64-v8a/libfoodcal_vulkan.so"
+          entries="$(unzip -Z1 "dist/FoodCalAI-$VERSION.apk")"
+          grep -Fx "lib/arm64-v8a/libfoodcal_hexagon.so" <<< "$entries"
+          for arch in v73 v75 v79 v81 v85; do
+            grep -Fx "assets/htp/libggml-htp-$arch.so" <<< "$entries"
+          done
+          if grep -Eq "libfoodcal_(cpu|vulkan)\\.so" <<< "$entries"; then exit 1; fi
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "dist/FoodCalAI-$VERSION.apk"
       - uses: actions/upload-artifact@v4
         with:
@@ -82,5 +86,5 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
           else
-            gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "FoodCalAI $VERSION" --notes "Experimental offline GGUF multimodal benchmark. No model weights bundled."
+            gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "FoodCalAI $VERSION" --notes "Experimental Hexagon HTP NPU-only benchmark mode. DSP execution proof in report. No model weights bundled. Hardware support requires device validation."
           fi

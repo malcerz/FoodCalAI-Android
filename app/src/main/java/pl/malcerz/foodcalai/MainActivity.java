@@ -28,12 +28,9 @@ public class MainActivity extends Activity {
     private volatile boolean busy;
     private TextView modelLabel, projLabel, photoLabel, status, output;
     private ImageView preview;
-    private Button modelButton, projButton, photoButton, cameraButton, run, stop, share, clear, updateButton, suiteButton;
-    private volatile boolean suiteMode;
-    private volatile String suiteLabel="";
-    private EditText threads, context, layers, tokens, timeout, prompt, reference, imageTokens;
-    private Spinner backend;
-    private CheckBox mmprojCpu, flashOff, mmvqOff, serializeVk, noFusionVk;
+    private Button modelButton, projButton, photoButton, cameraButton, run, stop, share, clear, updateButton;
+    private EditText sessions, context, tokens, timeout, prompt, reference, imageTokens;
+    private CheckBox balancedPower, precisionMode;
     private File model, projector, image;
     private String modelName="", projName="", imageName="";
     private String lastReport="";
@@ -49,7 +46,7 @@ public class MainActivity extends Activity {
         e.setText(value); root.addView(e); return e;
     }
     private CheckBox check(String label,boolean value) { CheckBox c=new CheckBox(this); c.setText(label); c.setChecked(value); root.addView(c); return c; }
-    private File executable(String b) {return new File(getApplicationInfo().nativeLibraryDir,"libfoodcal_"+b+".so");}
+    private File executable() {return new File(getApplicationInfo().nativeLibraryDir,"libfoodcal_hexagon.so");}
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
         ScrollView scroll=new ScrollView(this); root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(dp(16),dp(26),dp(16),dp(28)); scroll.addView(root); setContentView(scroll);
@@ -65,21 +62,19 @@ public class MainActivity extends Activity {
         android.content.SharedPreferences prefs=getPreferences(MODE_PRIVATE);
         modelName=prefs.getString("model",""); projName=prefs.getString("projector",""); imageName=prefs.getString("image","");
         refreshFiles();
-        text("Backend"); backend=new Spinner(this); ArrayList<String> backends=new ArrayList<>(); backends.add("cpu"); if(executable("vulkan").isFile()&&Build.VERSION.SDK_INT>=28) backends.add("vulkan"); backend.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,backends)); root.addView(backend);
-        if(backends.size()==1) text(Build.VERSION.SDK_INT<28?"Vulkan wymaga Androida 9 (API 28) lub nowszego. CPU: wersja bazowa.":"Vulkan niedostępny w tym APK. CPU: wersja bazowa.");
-        threads=field("Wątki CPU","6",true); context=field("Kontekst (tokeny)","4096",true); layers=field("Warstwy GPU (tylko Vulkan)","99",true); tokens=field("Maks. tokenów odpowiedzi","768",true); timeout=field("Limit czasu (sekundy)","600",true);
-        mmprojCpu=check("Projektor mmproj na CPU (zalecane na Adreno)",true);
-        flashOff=check("Wyłącz flash attention (zalecane na Adreno)",true);
-        mmvqOff=check("Wymuś MMVQ w Vulkanie (Q4_K na Adreno)",true);
-        serializeVk=check("Serializuj submity Vulkana (diagnostyka Adreno)",false);
-        noFusionVk=check("Wyłącz fuzję kerneli Vulkana (diagnostyka Adreno)",false);
+        text("Backend: Qualcomm Hexagon HTP (NPU). Brak trybu CPU/Vulkan.");
+        text("Wymagany rzeczywisty dostęp do FastRPC/cDSP. Brak automatycznego przełączania na CPU.");
+        sessions=field("Liczba sesji HTP (1–3; 1 dla Boba, 2 dla Food-R1)","2",true);
+        context=field("Kontekst (tokeny)","4096",true);
+        tokens=field("Maks. tokenów odpowiedzi","768",true); timeout=field("Limit czasu (sekundy)","600",true);
+        balancedPower=check("Tryb zrównoważony (domyślnie sustained high performance)",false);
+        precisionMode=check("Wyższa precyzja HMX FP16 (wolniej niż W8A8)",false);
         imageTokens=field("Tokeny obrazu (min i max)","1024",true);
         reference=field("Kalorie referencyjne (opcjonalnie, kcal)","",true);
         prompt=field("Polecenie modelu (identyczne dla porównań)",DEFAULT_PROMPT,false);
         run=button("Uruchom benchmark",this::startRun); stop=button("Przerwij",()->{cancel.set(true); Process p=process;if(p!=null)p.destroy();}); stop.setEnabled(false);
         share=button("Udostępnij raport TXT",this::shareReport); share.setEnabled(false);
         clear=button("Usuń zaimportowane pliki",()->new AlertDialog.Builder(this).setMessage("Usunąć lokalne kopie modelu, projektora i zdjęcia?").setPositiveButton("Usuń",(d,w)->{model.delete();projector.delete();image.delete();modelName=projName=imageName="";saveNames();refreshFiles();}).setNegativeButton("Anuluj",null).show());
-        suiteButton=button("Uruchom zestaw testów (auto)",this::startSuite);
         updateButton=button("Sprawdź aktualizacje",()->checkUpdate(true));
         status=text("Gotowy."); output=text(""); output.setTextIsSelectable(true); output.setTypeface(Typeface.MONOSPACE); output.setTextSize(12);
         checkUpdate(false);
@@ -180,7 +175,7 @@ public class MainActivity extends Activity {
     }
     private String name(Uri u) {try(Cursor c=getContentResolver().query(u,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst())return c.getString(0);}catch(Exception ignored){}return u.getLastPathSegment();}
     private void setBusy(boolean b) {
-        busy=b;modelButton.setEnabled(!b);projButton.setEnabled(!b);photoButton.setEnabled(!b);cameraButton.setEnabled(!b);run.setEnabled(!b);clear.setEnabled(!b);backend.setEnabled(!b);mmprojCpu.setEnabled(!b);flashOff.setEnabled(!b);mmvqOff.setEnabled(!b);serializeVk.setEnabled(!b);noFusionVk.setEnabled(!b);stop.setEnabled(b);suiteButton.setEnabled(!b);updateButton.setEnabled(!b);share.setEnabled(!b&&!lastReport.isEmpty());
+        busy=b;modelButton.setEnabled(!b);projButton.setEnabled(!b);photoButton.setEnabled(!b);cameraButton.setEnabled(!b);run.setEnabled(!b);clear.setEnabled(!b);balancedPower.setEnabled(!b);precisionMode.setEnabled(!b);stop.setEnabled(b);updateButton.setEnabled(!b);share.setEnabled(!b&&!lastReport.isEmpty());
         if(b)getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
     private void importFile(int kind,Uri uri) {
@@ -234,136 +229,118 @@ public class MainActivity extends Activity {
         if(pid<=0)return -1;
         try(BufferedReader r=new BufferedReader(new FileReader("/proc/"+pid+"/status"))){String line;while((line=r.readLine())!=null)if(line.startsWith("VmHWM:"))return Long.parseLong(line.trim().split("\\s+")[1]);}catch(Throwable ignored){}return -1;
     }
+    private File prepareDspLibraries() throws IOException {
+        File dir=getDir("foodcal_htp",MODE_PRIVATE);
+        String[] files=getAssets().list("htp");
+        if(files==null)throw new IOException("Brak firmware HTP w APK");
+        int count=0;
+        for(String name:files){
+            if(!name.matches("libggml-htp-v[0-9]+\\.so"))continue;
+            File dst=new File(dir,name),tmp=new File(dir,name+".part");
+            try(InputStream in=getAssets().open("htp/"+name); FileOutputStream out=new FileOutputStream(tmp)){
+                byte[] buf=new byte[65536];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);
+            }
+            if(!tmp.renameTo(dst)){tmp.delete();throw new IOException("Nie można przygotować "+name);}
+            count++;
+        }
+        if(count==0)throw new IOException("Brak bibliotek DSP w APK");
+        return dir;
+    }
     private void startRun(){
         if(busy)return;
         if(!model.isFile()||!projector.isFile()||!image.isFile()){status.setText("Wybierz model, projektor i zdjęcie.");return;}
         try{
-            final int t=number(threads,1,16),c=number(context,1024,32768),g=number(layers,0,999),n=number(tokens,16,4096),limit=number(timeout,10,3600),it=number(imageTokens,64,4096);
-            final String b=backend.getSelectedItem().toString(),p=prompt.getText().toString(),ref=reference.getText().toString();
+            final int s=number(sessions,1,3),c=number(context,1024,32768),n=number(tokens,16,4096),limit=number(timeout,10,3600),it=number(imageTokens,64,4096);
+            final String p=prompt.getText().toString(),ref=reference.getText().toString();
+            final boolean bal=balancedPower.isChecked(),prec=precisionMode.isChecked();
             if(p.trim().isEmpty())throw new IllegalArgumentException("Puste polecenie");
-            if(!executable(b).isFile())throw new IOException("Brak silnika "+b);
-            final boolean mc=mmprojCpu.isChecked(),fo=flashOff.isChecked(),mv=mmvqOff.isChecked(),sv=serializeVk.isChecked(),nf=noFusionVk.isChecked();
+            if(!executable().isFile())throw new IOException("Brak silnika Hexagon w APK");
             ActivityManager.MemoryInfo mi=new ActivityManager.MemoryInfo();((ActivityManager)getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(mi);
             long need=model.length()+projector.length()+512L*1024*1024;
             if(need>mi.availMem){
                 new AlertDialog.Builder(this).setTitle("Mało wolnej pamięci RAM")
-                    .setMessage(String.format(Locale.US,"Model+projektor+bufory potrzebują ok. %.2f GiB, a wolne jest %.2f GiB. Proces native może się wysypać (exit 139). Zamknij inne aplikacje albo wybierz mniejszą kwantyzację. Kontynuować mimo to?",need/1073741824.0,mi.availMem/1073741824.0))
-                    .setPositiveButton("Kontynuuj",(d,w)->launch(b,t,c,g,n,limit,p,ref,mc,fo,mv,sv,nf,it))
+                    .setMessage(String.format(Locale.US,"Model+projektor+bufory: szacunkowo %.2f GiB, dostępne %.2f GiB. HTP korzysta z tej samej pamięci. Kontynuować?",need/1073741824.0,mi.availMem/1073741824.0))
+                    .setPositiveButton("Kontynuuj",(d,w)->launch(s,c,n,limit,p,ref,bal,prec,it))
                     .setNegativeButton("Anuluj",null).show();
                 return;
             }
-            launch(b,t,c,g,n,limit,p,ref,mc,fo,mv,sv,nf,it);
+            launch(s,c,n,limit,p,ref,bal,prec,it);
         }catch(Exception e){status.setText(e.toString());}
     }
-    private void launch(String b,int t,int c,int g,int n,int limit,String p,String ref,boolean mc,boolean fo,boolean mv,boolean sv,boolean nf,int it){
-        cancel.set(false);setBusy(true);output.setText("");status.setText("Uruchamianie "+b+"…");
-        worker.execute(()->executeRun(b,t,c,g,n,limit,p,ref,mc,fo,mv,sv,nf,it));
+    private void launch(int s,int c,int n,int limit,String p,String ref,boolean bal,boolean prec,int it){
+        cancel.set(false);setBusy(true);output.setText("");status.setText("Uruchamianie Hexagon NPU…");
+        worker.execute(()->executeRun(s,c,n,limit,p,ref,bal,prec,it));
     }
-    private String executeRun(String b,int t,int c,int g,int n,int limit,String promptText,String ref,boolean mc,boolean fo,boolean mv,boolean sv,boolean nf,int it){
-        ArrayList<String> cmd=new ArrayList<>(Arrays.asList(executable(b).getAbsolutePath(),"-m",model.getAbsolutePath(),"--mmproj",projector.getAbsolutePath(),"--image",image.getAbsolutePath(),"-p",promptText,"-t",""+t,"-c",""+c,"-n",""+n,"-ngl",""+(b.equals("cpu")?0:g),"--temp","0","--seed","42"));
-        if(b.equals("cpu")||g==0||mc)cmd.add("--no-mmproj-offload");
-        if(fo){cmd.add("--flash-attn");cmd.add("off");}
-        cmd.add("--image-min-tokens");cmd.add(""+it);cmd.add("--image-max-tokens");cmd.add(""+it);
-        // Android java.lang.Process does not expose pid(). The shell prints its PID,
-        // then exec replaces that same process with the native binary. Arguments remain separate.
+    private void executeRun(int s,int c,int n,int limit,String promptText,String ref,boolean bal,boolean prec,int it){
+        StringBuilder devices=new StringBuilder();
+        for(int i=0;i<s;i++){if(i>0)devices.append(",");devices.append("HTP").append(i);}
+        String power=bal?"balanced":"sustained_high_performance";
+        ArrayList<String> cmd=new ArrayList<>(Arrays.asList(executable().getAbsolutePath(),"-m",model.getAbsolutePath(),"--mmproj",projector.getAbsolutePath(),"--image",image.getAbsolutePath(),"-p",promptText,"-t","4","-c",""+c,"-n",""+n,"-ngl","999","--device",devices.toString(),"--mmproj-device","HTP0","--temp","0","--seed","42","--image-min-tokens",""+it,"--image-max-tokens",""+it));
         cmd.addAll(0,Arrays.asList("/system/bin/sh","-c","printf 'FOODCAL_PID=%s\\n' \"$$\"; exec \"$@\"","foodcal"));
-        AtomicLong childPid=new AtomicLong(-1);
+        AtomicLong childPid=new AtomicLong(-1),htpBatches=new AtomicLong(0);
+        AtomicBoolean dspError=new AtomicBoolean(false);
         StringBuilder log=new StringBuilder(); Object lock=new Object();
         long q0=charge(),start=SystemClock.elapsedRealtime(),peak=-1,samples=0;double sumCurrent=0;
         String temp0=batteryTemp(),mem0=memory();int therm0=thermal(),exit=-999;
         String state="ERROR";Thread reader=null;
         try{
-            ProcessBuilder pb=new ProcessBuilder(cmd);pb.directory(getFilesDir());pb.redirectErrorStream(true);pb.environment().put("LD_LIBRARY_PATH",getApplicationInfo().nativeLibraryDir);if(b.equals("vulkan")&&mv)pb.environment().put("GGML_VK_FORCE_MMVQ","1");if(b.equals("vulkan")&&sv)pb.environment().put("GGML_VK_SERIALIZE_SUBMISSIONS","1");if(b.equals("vulkan")&&nf)pb.environment().put("GGML_VK_DISABLE_FUSION","1");
+            File dsp=prepareDspLibraries();
+            if(cancel.get())throw new InterruptedIOException("Anulowano");
+            ProcessBuilder pb=new ProcessBuilder(cmd);pb.directory(getFilesDir());pb.redirectErrorStream(true);
+            Map<String,String> env=pb.environment();
+            env.put("LD_LIBRARY_PATH",getApplicationInfo().nativeLibraryDir);
+            env.put("GGML_HEXAGON_LIBHTP_DIR",dsp.getAbsolutePath());
+            env.put("ADSP_LIBRARY_PATH",dsp.getAbsolutePath());
+            env.put("CDSP_LIBRARY_PATH",dsp.getAbsolutePath());
+            env.put("GGML_HEXAGON_DEVICES",Integer.toString(s));
+            env.put("GGML_HEXAGON_POWER_MODE",power);
+            env.put("GGML_HEXAGON_MM_SELECT",prec?"2":"3");
+            env.put("GGML_HEXAGON_OPLOWER","1");
+            env.put("GGML_HEXAGON_VERBOSE","0");
             Process child=pb.start();process=child;child.getOutputStream().close();
             reader=new Thread(()->{
+                Pattern proof=Pattern.compile("FOODCAL_HTP_EXEC batches=(\\d+) ops=(\\d+)");
                 try(BufferedReader in=new BufferedReader(new InputStreamReader(child.getInputStream(),StandardCharsets.UTF_8))){
-                    String first=in.readLine();
-                    if(first!=null){
-                        if(first.startsWith("FOODCAL_PID=")){
-                            try{childPid.set(Long.parseLong(first.substring("FOODCAL_PID=".length()).trim()));}catch(NumberFormatException ignored){}
-                        }
-                        synchronized(lock){log.append(first).append('\n');}
+                    String line;
+                    while((line=in.readLine())!=null){
+                        if(line.startsWith("FOODCAL_PID="))try{childPid.set(Long.parseLong(line.substring(12).trim()));}catch(NumberFormatException ignored){}
+                        Matcher m=proof.matcher(line);
+                        if(m.find())try{long count=Long.parseLong(m.group(1)),ops=Long.parseLong(m.group(2));if(ops>0)htpBatches.accumulateAndGet(count,Math::max);}catch(NumberFormatException ignored){}
+                        if(line.contains("dspcall : dsp-rsp")||line.contains("dspqueue_read failed")||line.contains("failed to open session"))dspError.set(true);
+                        synchronized(lock){log.append(line).append('\n');if(log.length()>300000)log.delete(0,log.length()-300000);}
                     }
-                    char[] buf=new char[2048];int count;
-                    while((count=in.read(buf))!=-1){synchronized(lock){log.append(buf,0,count);if(log.length()>300000)log.delete(0,log.length()-300000);}}
                 }catch(IOException ignored){}
             },"native-log");reader.start();
             while(true){
                 long elapsed=SystemClock.elapsedRealtime()-start;
                 peak=Math.max(peak,rss(childPid.get()));long cur=current();if(cur!=Long.MIN_VALUE&&Math.abs(cur)<20000000){sumCurrent+=cur;samples++;}
                 if(cancel.get()||elapsed>=limit*1000L){state=cancel.get()?"CANCELLED":"TIMEOUT";child.destroy();if(!child.waitFor(2,TimeUnit.SECONDS))child.destroyForcibly();child.waitFor(3,TimeUnit.SECONDS);break;}
-                if(child.waitFor(1,TimeUnit.SECONDS)){exit=child.exitValue();state=exit==0?"EXIT 0":"NATIVE EXIT "+exit;break;}
-                final long seconds=elapsed/1000;final long pk=peak;final String tail;
+                if(child.waitFor(1,TimeUnit.SECONDS)){exit=child.exitValue();state=cancel.get()?"CANCELLED":exit==0?"EXIT 0":"NATIVE EXIT "+exit;break;}
+                final long seconds=elapsed/1000;final long pk=peak,batches=htpBatches.get();final String tail;
                 synchronized(lock){tail=log.substring(Math.max(0,log.length()-5000));}
-                ui.post(()->{status.setText(suiteLabel+b+" · "+seconds+" s · RSS "+(pk<0?"n/a":pk/1024+" MiB"));output.setText(tail);});
+                ui.post(()->{status.setText("HTP · "+seconds+" s · potwierdzone pakiety >= "+batches+" · RSS "+(pk<0?"n/a":pk/1024+" MiB"));output.setText(tail);});
             }
             if(reader!=null)reader.join(3000);
-        }catch(Throwable e){synchronized(lock){log.append("\n").append(e).append("\n");}state="ERROR "+e.getClass().getSimpleName();}
+            if(state.equals("EXIT 0")&&(htpBatches.get()==0||dspError.get()))state="NPU NOT VERIFIED";
+        }catch(Throwable e){synchronized(lock){log.append("\n").append(e).append("\n");}state=cancel.get()?"CANCELLED":"ERROR "+e.getClass().getSimpleName();}
         finally{Process p=process;if(p!=null&&p.isAlive())p.destroyForcibly();process=null;}
         long elapsed=SystemClock.elapsedRealtime()-start,q1=charge();
         String full;
         synchronized(lock){full=log.toString();}
         String report="FoodCalAI "+versionName()+"\n"+new SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z",Locale.US).format(new Date())+
             "\n"+Build.MANUFACTURER+" "+Build.MODEL+" / Android "+Build.VERSION.RELEASE+" / "+Build.HARDWARE+
-            "\nllama.cpp 571cefad8a0a65ffe1301f55d919b841d0da36bb"+
+            "\nllama.cpp 571cefad8a0a65ffe1301f55d919b841d0da36bb + HTP execution markers"+
             "\nModel: "+modelName+" ("+model.length()+" bytes)\nProjector: "+projName+" ("+projector.length()+" bytes)\nImage: "+imageName+" ("+image.length()+" bytes)"+
-            "\nBackend: "+b+" | threads "+t+" | context "+c+" | GPU layers "+(b.equals("cpu")?0:g)+" | max tokens "+n+" | temp 0 | seed 42 | mmproj CPU "+mc+" | flash-attn "+(fo?"off":"auto")+" | MMVQ force "+mv+" | serialize "+sv+" | no-fusion "+nf+" | image tokens "+it+
+            "\nBackend: Hexagon NPU | devices "+devices+" | mmproj HTP0 | power "+power+" | HMX "+(prec?"FP16":"W8A8")+" | context "+c+" | max tokens "+n+" | image tokens "+it+" | host threads 4"+
+            "\nHTP successful batches (lower bound): "+htpBatches.get()+" | DSP error observed: "+dspError.get()+
+            "\nNPU execution proof: "+(htpBatches.get()>0?"YES (not proof of exclusive NPU execution)":"NO")+
             "\nReference kcal: "+(ref.isEmpty()?"n/a":ref)+"\nStatus: "+state+"\nElapsed including load: "+String.format(Locale.US,"%.2f s",elapsed/1000.0)+
             "\nPeak child RSS sampled: "+(peak<0?"n/a":peak/1024+" MiB")+"\nAvailable / total RAM before: "+mem0+"; after: "+memory()+
             "\nBattery temperature: "+temp0+" -> "+batteryTemp()+" | thermal status "+therm0+" -> "+thermal()+
             "\nDevice charge delta (uAh, positive=discharge): "+(q0>0&&q1>0?Long.toString(q0-q1):"n/a")+
             "\nMean sampled device current (uA, negative=discharge): "+(samples>0?String.format(Locale.US,"%.0f",sumCurrent/samples):"n/a")+
             "\nBattery measures entire device, not model alone.\nPrompt: "+promptText+"\n=== NATIVE OUTPUT ===\n"+full;
-        final String finish=state;if(!suiteMode)ui.post(()->{lastReport=report;output.setText(report);status.setText("Zakończono: "+finish);setBusy(false);});
-        return report;
-    }
-
-    // Automatic test suite: fixed matrix over backend/toggles for the currently
-    // imported model+projector+image, one native process per config, summary
-    // first and full per-config reports after it. Cancel stops between/inside runs.
-    private void startSuite(){
-        if(busy)return;
-        if(!model.isFile()||!projector.isFile()||!image.isFile()){status.setText("Wybierz model, projektor i zdjęcie.");return;}
-        if(!executable("vulkan").isFile()||Build.VERSION.SDK_INT<28){status.setText("Zestaw testów wymaga Vulkana (Android 9+).");return;}
-        final String p=prompt.getText().toString();
-        if(p.trim().isEmpty()){status.setText("Puste polecenie");return;}
-        cancel.set(false);suiteMode=true;setBusy(true);output.setText("");
-        worker.execute(()->{
-            String[][] cfg={
-                {"cpu","0","false","false"},
-                {"vulkan","99","false","false"},
-                {"vulkan","99","true","false"},
-                {"vulkan","99","false","true"},
-                {"vulkan","99","true","true"}};
-            String[] names={"CPU baseline","Vulkan bez przełączników","Vulkan serialize","Vulkan no-fusion","Vulkan serialize+no-fusion"};
-            StringBuilder summary=new StringBuilder(),full=new StringBuilder();
-            summary.append("FoodCalAI ").append(versionName()).append(" — zestaw testów\n")
-                .append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z",Locale.US).format(new Date())).append("\n")
-                .append("Model: ").append(modelName).append(" (").append(model.length()).append(" bytes)\n")
-                .append("Projector: ").append(projName).append("\nImage: ").append(imageName)
-                .append("\nStałe: threads 6 | context 4096 | max tokens 256 | mmproj CPU true | flash-attn off | MMVQ force true | image tokens 1024\n\n");
-            for(int i=0;i<cfg.length;i++){
-                if(cancel.get()){summary.append("PRZERWANO przed: ").append(names[i]).append("\n");break;}
-                suiteLabel="Test "+(i+1)+"/"+cfg.length+" "+names[i]+" · ";
-                final String label=suiteLabel;
-                ui.post(()->status.setText(label+"start…"));
-                String report=executeRun(cfg[i][0],6,4096,Integer.parseInt(cfg[i][1]),256,600,p,"",true,true,true,
-                    Boolean.parseBoolean(cfg[i][2]),Boolean.parseBoolean(cfg[i][3]),1024);
-                String st="?";Matcher m=Pattern.compile("Status: ([^\\n]+)").matcher(report);if(m.find())st=m.group(1);
-                String el="?";m=Pattern.compile("Elapsed including load: ([^\\n]+)").matcher(report);if(m.find())el=m.group(1);
-                String enc="?";m=Pattern.compile("encoding done in (\\d+) ms").matcher(report);if(m.find())enc=m.group(1)+" ms";
-                String tail=report.substring(Math.max(0,report.length()-400)).replace("\n"," ");
-                summary.append(i+1).append(". ").append(names[i]).append(" | ").append(st)
-                    .append(" | elapsed ").append(el).append(" | encoding ").append(enc)
-                    .append("\n   koniec wyjścia: ").append(tail).append("\n");
-                full.append("\n===== ").append(names[i]).append(" =====\n").append(report).append("\n");
-                final String sofar=summary.toString();
-                ui.post(()->output.setText(sofar));
-            }
-            suiteLabel="";suiteMode=false;
-            final String all=summary.toString()+full.toString();
-            ui.post(()->{lastReport=all;output.setText(all);status.setText("Zestaw testów zakończony.");setBusy(false);});
-        });
+        final String finish=state;ui.post(()->{lastReport=report;output.setText(report);status.setText("Zakończono: "+finish);setBusy(false);});
     }
     private void shareReport(){if(lastReport.isEmpty())return;Intent i=new Intent(Intent.ACTION_SEND);i.setType("text/plain");i.putExtra(Intent.EXTRA_SUBJECT,"FoodCalAI benchmark");i.putExtra(Intent.EXTRA_TEXT,lastReport);startActivity(Intent.createChooser(i,"Udostępnij raport"));}
     @Override protected void onDestroy(){cancel.set(true);Process p=process;if(p!=null)p.destroy();worker.shutdown();super.onDestroy();}
